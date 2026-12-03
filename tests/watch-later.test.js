@@ -55,6 +55,15 @@ test('library command stops on a repeated continuation token and rejects extra f
   await assert.rejects(page([]).run({ type: 'library', extra: 1 }), /Invalid playlist command/);
 });
 
+test('library maxPages:1 reads the first page only and reports truncation', async () => {
+  const { run, calls } = page([firstPage, secondPage]);
+  const result = await run({ type: 'library', maxPages: 1 });
+  assert.equal(calls.length, 1);
+  assert.equal(result.truncated, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(result.playlists.map(p => p.id))), [PL(1), PL(2)]);
+  await assert.rejects(page([]).run({ type: 'library', maxPages: 0 }), /Invalid page limit/);
+});
+
 // --- Source list ---------------------------------------------------------------
 test('extractPlaylistId accepts IDs and youtube.com URLs only', () => {
   assert.equal(extractPlaylistId(PL(1)).id, PL(1));

@@ -108,9 +108,42 @@
     }
   }
 
+  // In-app navigation for the rail flyouts. The isolated content script sends a
+  // plain URL string; only same-origin watch and playlist paths are accepted.
+  // YouTube's router does the rest. If it ignores the event, the content script
+  // falls back to an ordinary page load.
+  function navigationEndpoint(raw) {
+    let url;
+    try { url = new URL(String(raw), ORIGIN); } catch { return null; }
+    if (url.origin !== ORIGIN) return null;
+    const path = url.pathname + url.search;
+    const id = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{2,128}$/.test(value);
+    const v = url.searchParams.get('v'), list = url.searchParams.get('list');
+    if (url.pathname === '/watch' && typeof v === 'string' && /^[A-Za-z0-9_-]{11}$/.test(v)) {
+      return { commandMetadata: { webCommandMetadata: { url: path, webPageType: 'WEB_PAGE_TYPE_WATCH', rootVe: 3832 } },
+        watchEndpoint: { videoId: v, ...(id(list) ? { playlistId: list } : {}) } };
+    }
+    if (url.pathname === '/playlist' && id(list)) {
+      return { commandMetadata: { webCommandMetadata: { url: path, webPageType: 'WEB_PAGE_TYPE_PLAYLIST', rootVe: 5754, apiUrl: '/youtubei/v1/browse' } },
+        browseEndpoint: { browseId: `VL${list}` } };
+    }
+    if (url.pathname === '/feed/playlists') {
+      return { commandMetadata: { webCommandMetadata: { url: path, webPageType: 'WEB_PAGE_TYPE_BROWSE', rootVe: 6827, apiUrl: '/youtubei/v1/browse' } },
+        browseEndpoint: { browseId: 'FEplaylist_aggregation' } };
+    }
+    return null;
+  }
+  if (root.document?.addEventListener) {
+    root.document.addEventListener('yt-multiselect-navigate', (event) => {
+      const endpoint = navigationEndpoint(event.detail);
+      const app = root.document.querySelector('ytd-app');
+      if (endpoint && app) app.dispatchEvent(new root.CustomEvent('yt-navigate', { bubbles: true, composed: true, detail: { endpoint } }));
+    });
+  }
+
   const api = {
     ORIGIN, readCookie, getSapisid, digestHex, sapisidHashHeader, sessionIndex,
-    requireContext, accountIdentity, accountFingerprint, buildHeaders, endpointUrl, fetchWithBackoff,
+    requireContext, accountIdentity, accountFingerprint, buildHeaders, endpointUrl, fetchWithBackoff, navigationEndpoint,
   };
   root.YTInnertube = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

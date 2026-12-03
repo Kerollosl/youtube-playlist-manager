@@ -4,6 +4,14 @@ A custom Chrome extension that works directly inside YouTube. Selection controls
 
 ## Features
 
+### Version 1.9.0
+
+- **Rail flyouts**: hover **Watch later** or **Playlists** in the left rail (YouTube's entry or ours) to preview the list in a panel styled like YouTube's own menus. Watch later shows its first 20 videos with thumbnails and duration badges; click one to play it inside Watch later. Playlists lists your library with video counts; click one to open its playlist page. **Show all** and the panel title open the full page. Cmd/Ctrl-click opens a new tab. Keyboard: focus the rail entry and press Right Arrow; Escape or Left Arrow closes.
+- Works alongside YouTube's own **You** hover menu: hovering another rail entry closes ours at once, and YouTube's menu is hidden while ours is open.
+- Nothing loads until a hover lasts 200ms. Listeners sit on the rail only. Each preview is one first-page request, cached for 60 seconds (Watch later's cache clears after a sync), and its rows are reused on re-hover.
+- Every left-rail icon and label turns YouTube blue on hover.
+- **Save then remove**: saving selected videos from a playlist you can edit asks, once the copies are verified, whether to also remove them from the current playlist. **Keep here** (or closing the prompt) leaves them; **Remove from …** runs the same verified removal as Move.
+
 ### Version 1.7.0
 
 - A refreshed checklist icon replaces the old artwork. In YouTube’s header, **Sync** and an adjacent **settings** button share a control immediately to the left of Multiselect. Both work with selection mode off. On narrow screens, Sync keeps its icon and accessible label.

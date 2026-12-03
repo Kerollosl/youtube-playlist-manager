@@ -15,7 +15,7 @@ export async function youtubeCommand(command) {
     && value.length <= 2048 && !/[\u0000-\u0020\u007f]/.test(value);
   const commandSchemas = {
     read: ['type', 'playlistId', 'pickerVideoId'], edit: ['type', 'playlistId', 'action', 'actions', 'expectedFingerprint'],
-    playlists: ['type', 'videoId'], library: ['type'], account: ['type'], create: ['type', 'title', 'videoIds', 'expectedFingerprint']
+    playlists: ['type', 'videoId'], library: ['type', 'maxPages'], peek: ['type', 'playlistId', 'limit'], account: ['type'], create: ['type', 'title', 'videoIds', 'expectedFingerprint']
   };
   if (!Object.hasOwn(commandSchemas, command?.type) || !ownKeys(command, commandSchemas[command.type])) {
     throw new Error('Invalid playlist command.');
@@ -24,7 +24,7 @@ export async function youtubeCommand(command) {
     && (typeof command.expectedFingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(command.expectedFingerprint))) {
     throw new Error('Refresh the playlist to confirm your YouTube account before making changes.');
   }
-  if (['read', 'edit'].includes(command.type) && !id(command.playlistId)) {
+  if (['read', 'edit', 'peek'].includes(command.type) && !id(command.playlistId)) {
     throw new Error('A valid playlist ID is required.');
   }
   if (command.type === 'read' && command.pickerVideoId !== undefined && !videoId(command.pickerVideoId)) {
@@ -62,7 +62,15 @@ export async function youtubeCommand(command) {
       || !Array.isArray(command.videoIds) || command.videoIds.length > 500 || !command.videoIds.every(videoId)) {
       throw new Error('Provide a playlist title and valid video IDs (at most 500).');
     }
-  } else if (!['read', 'account', 'library'].includes(command.type)) {
+  } else if (command.type === 'library') {
+    if (command.maxPages !== undefined && !(Number.isInteger(command.maxPages) && command.maxPages >= 1 && command.maxPages <= 40)) {
+      throw new Error('Invalid page limit.');
+    }
+  } else if (command.type === 'peek') {
+    if (command.limit !== undefined && !(Number.isInteger(command.limit) && command.limit >= 1 && command.limit <= 50)) {
+      throw new Error('Invalid item limit.');
+    }
+  } else if (!['read', 'account'].includes(command.type)) {
     throw new Error('Unknown playlist command.');
   }
 
@@ -185,8 +193,10 @@ export async function youtubeCommand(command) {
       }
       const lockup = node.lockupViewModel;
       if (lockup && lockup.contentType === 'LOCKUP_CONTENT_TYPE_PLAYLIST' && id(lockup.contentId) && !found.has(lockup.contentId)) {
+        const watch = containers(lockup.rendererContext, 'watchEndpoint').find(endpoint => videoId(endpoint?.videoId));
         found.set(lockup.contentId, { id: lockup.contentId,
-          title: String(lockup.metadata?.lockupMetadataViewModel?.title?.content || '').trim(), count: countOf(lockup) });
+          title: String(lockup.metadata?.lockupMetadataViewModel?.title?.content || '').trim(), count: countOf(lockup),
+          ...(watch ? { watchVideoId: watch.videoId } : {}) });
       }
       for (const child of Object.values(node)) collectLibrary(child, depth + 1);
     }
@@ -202,7 +212,7 @@ export async function youtubeCommand(command) {
       collectLibrary(data);
       const token = nextToken(data);
       if (!token || seenTokens.has(token)) break;
-      if (pages >= 40) { truncated = true; break; }
+      if (pages >= (command.maxPages || 40)) { truncated = true; break; }
       seenTokens.add(token);
       data = await request('browse', { continuation: token });
       pages++;
@@ -211,6 +221,23 @@ export async function youtubeCommand(command) {
     const playlists = [...found.values()].filter(item => !['WL', 'LL'].includes(item.id))
       .map(item => ({ ...item, title: item.title || item.id }));
     return { ok: true, playlists, truncated, fingerprint };
+  }
+  if (command.type === 'peek') {
+    // Quick preview for the rail flyout: the first page only, never continuations.
+    // Only display fields leave this function.
+    const data = await request('browse', { browseId: `VL${command.playlistId}` });
+    const limit = command.limit || 30, items = [];
+    for (const list of containers(data.contents, 'playlistVideoListRenderer')) {
+      for (const row of Array.isArray(list?.contents) ? list.contents : []) {
+        const video = row?.playlistVideoRenderer;
+        if (!video || video.style === 'PLAYLIST_VIDEO_RENDERER_STYLE_RECOMMENDED_VIDEO' || !videoId(video.videoId)) continue;
+        if (items.length >= limit) break;
+        items.push({ videoId: video.videoId, title: text(video.title).trim() || 'Untitled video',
+          channel: text(video.shortBylineText || video.longBylineText).trim(), duration: text(video.lengthText).trim() });
+      }
+    }
+    assertSession();
+    return { ok: true, playlistId: command.playlistId, items, fingerprint };
   }
   if (command.type === 'playlists') {
     const data = await request('playlist/get_add_to_playlist', { videoIds: command.videoId ? [command.videoId] : [] });
@@ -298,6 +325,84 @@ export async function youtubeCommand(command) {
         header: header?.playlistId === command.playlistId, canonical: canonicalId === command.playlistId,
         headerActions: actionReferences.some(reference => reference.id === command.playlistId), ownedPicker: false }
     } };
+  // A playlist holding only Shorts comes back as a Shorts grid instead of a
+  // video list. Each tile still carries its exact occurrence ID inside its own
+  // "Remove from <this playlist>" command, so it is read with the same rules:
+  // every tile must point at this playlist, IDs must be unique, and every page
+  // must be accounted for. Anything else leaves the snapshot incomplete.
+  const grids = bodyRows.filter(row => row?.richGridRenderer).map(row => row.richGridRenderer);
+  if (!lists.length && grids.length === 1 && identityIds.length
+    && Array.isArray(grids[0].contents) && grids[0].contents.length > 0
+    && bodyRows.every(row => row?.richGridRenderer || row?.continuationItemRenderer)) {
+    const seen = new Set();
+    let recognized = true, editable = true, reorderable = true;
+    const nextToken = rows => {
+      const tokens = rows.filter(row => row?.continuationItemRenderer)
+        .map(row => row.continuationItemRenderer.continuationEndpoint?.continuationCommand?.token);
+      if (tokens.length > 1 || tokens.some(token => typeof token !== 'string' || !token)) { recognized = false; return null; }
+      return tokens[0] || null;
+    };
+    const parseTiles = rows => {
+      for (const row of rows) {
+        if (row?.continuationItemRenderer) continue;
+        const tile = row?.richItemRenderer?.content?.shortsLockupViewModel;
+        const reel = tile?.onTap?.innertubeCommand?.reelWatchEndpoint;
+        if (!tile || !videoId(reel?.videoId) || reel.playlistId !== command.playlistId) {
+          recognized = false; warnings.push('A Shorts playlist row has an unsupported format.'); continue;
+        }
+        const edits = containers(tile.menuOnTap, 'playlistEditEndpoint');
+        if (edits.some(edit => edit?.playlistId !== command.playlistId)) {
+          recognized = false; warnings.push('A Shorts row refers to a different playlist.'); continue;
+        }
+        const actions = edits.flatMap(edit => Array.isArray(edit.actions) ? edit.actions : []);
+        const removals = [...new Set(actions.filter(action => action?.action === 'ACTION_REMOVE_VIDEO').map(action => action.setVideoId))];
+        const setVideoId = removals.length === 1 && occurrenceId(removals[0]) ? removals[0] : null;
+        if (removals.length > 1 || (setVideoId && tile.entityId && tile.entityId !== setVideoId)) {
+          recognized = false; warnings.push('A Shorts row has conflicting occurrence IDs.'); continue;
+        }
+        if (!setVideoId) editable = false;
+        if (!actions.some(action => action?.action === 'ACTION_MOVE_VIDEO_AFTER' && action.setVideoId === setVideoId)) reorderable = false;
+        if (setVideoId && seen.has(setVideoId)) { recognized = false; warnings.push('YouTube returned a repeated playlist occurrence.'); }
+        if (setVideoId) seen.add(setVideoId);
+        const position = result.items.length;
+        result.items.push({
+          key: `${command.playlistId}:${setVideoId || `unidentified-${position}`}`,
+          setVideoId, videoId: reel.videoId, title: text(tile.overlayMetadata?.primaryText?.content).trim() || 'Short',
+          channel: '', duration: '', durationSeconds: null,
+          index: position, displayIndex: String(position + 1), playable: true
+        });
+      }
+    };
+    parseTiles(grids[0].contents);
+    let token = nextToken([...grids[0].contents, ...bodyRows.filter(row => row?.continuationItemRenderer)]);
+    const seenTokens = new Set();
+    let pages = 1;
+    while (token && recognized) {
+      if (seenTokens.has(token) || pages >= 200) { warnings.push('Playlist pagination did not finish safely.'); recognized = false; break; }
+      seenTokens.add(token);
+      let next;
+      try { next = await request('browse', { continuation: token }); } catch (/** @type {any} */ error) {
+        warnings.push(error.message); recognized = false; break;
+      }
+      const batches = [next.onResponseReceivedActions, next.onResponseReceivedEndpoints, next.onResponseReceivedCommands]
+        .flatMap(root => [...containers(root, 'appendContinuationItemsAction'), ...containers(root, 'reloadContinuationItemsCommand')]);
+      pages++;
+      // YouTube ends a Shorts grid with a continuation that returns nothing.
+      if (!batches.length && !next.continuationContents) { token = null; break; }
+      if (batches.length !== 1 || !Array.isArray(batches[0].continuationItems)) {
+        recognized = false; warnings.push('YouTube continuation format is unrecognized.'); break;
+      }
+      parseTiles(batches[0].continuationItems);
+      token = nextToken(batches[0].continuationItems);
+    }
+    result.editable = recognized && editable;
+    result.canReorder = result.editable && reorderable;
+    result.complete = recognized && !token;
+    result.pages = pages;
+    result.diagnostics.layout = 'shorts-grid';
+    if (result.complete) assertSession();
+    return result;
+  }
   if (!lists.length) {
     // Empty playlists have a terminal message instead of a video list. Accept
     // only the observed exact marker in the selected tab's ordinary body.

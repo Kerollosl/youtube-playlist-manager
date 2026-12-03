@@ -8,6 +8,8 @@
     app: 'ytd-app',
     rows: 'ytd-playlist-video-renderer,ytd-playlist-panel-video-renderer,ytd-video-renderer,ytd-rich-item-renderer,ytd-grid-video-renderer',
     playlistRow: 'ytd-playlist-video-renderer',
+    // Playlists holding only Shorts render as a grid of Shorts tiles instead of list rows.
+    playlistShortsTile: 'ytd-rich-grid-renderer ytd-rich-item-renderer',
     browsePage: 'ytd-browse',
     pageChildren: 'ytd-page-manager > *',
     pageManager: 'ytd-page-manager',
@@ -84,6 +86,7 @@
     if (name === 'subscriptions') return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h12v2H6V2Zm-2 4h16v2H4V6Zm-2 4h20v12H2V10Zm2 2v8h16v-8H4Zm6 1 5 3-5 3v-6Z"></path></svg>';
     if (name === 'you') return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 2a8 8 0 0 1 6.32 12.9C16.9 15.7 14.6 15 12 15s-4.9.7-6.32 1.9A8 8 0 0 1 12 4Zm0 2a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Zm0 2a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Zm0 9c2.1 0 3.9.6 5 1.5A7.96 7.96 0 0 1 12 20a7.96 7.96 0 0 1-5-1.5c1.1-.9 2.9-1.5 5-1.5Z"></path></svg>';
     if (name === 'quickSort') return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h12v2H3V5Zm0 6h9v2H3v-2Zm0 6h5v2H3v-2Zm15-12h2v10.2l2.6-2.6 1.4 1.4-5 5-5-5 1.4-1.4 2.6 2.6V5Z"></path></svg>';
+    if (name === 'chevron') return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.4 18.4-1.4-1.4 5-5-5-5 1.4-1.4 6.4 6.4-6.4 6.4Z"></path></svg>';
     if (name === 'more') return '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="2"></circle><circle cx="12" cy="12" r="2"></circle><circle cx="12" cy="19" r="2"></circle></svg>';
     const paths = { history: 'M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21a9 9 0 0 0 0-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z', sync: 'M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46C19.54 15.03 20 13.57 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74C4.46 8.97 4 10.43 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z', summary: "M12 2 15 9l7 3-7 3-3 7-3-7-7-3 7-3 3-7Z", mixed: 'M3 3h18v18H3V3Zm2 2v14h14V5H5Zm2 6h10v2H7v-2Z', close: 'M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12 19 17.6 17.6 19 12 13.4 6.4 19 5 17.6 10.6 12 5 6.4Z', all: 'M3 3h18v18H3V3Zm2 2v14h14V5H5Zm2 6 3 3 7-7 1.4 1.4L10 16.8 5.6 12.4 7 11Z', clear: 'M3 3h18v18H3V3Zm2 2v14h14V5H5Z', link: 'M10 7H7a5 5 0 0 0 0 10h3v-2H7a3 3 0 0 1 0-6h3V7Zm4 0v2h3a3 3 0 0 1 0 6h-3v2h3a5 5 0 0 0 0-10h-3Zm-6 4h8v2H8v-2Z', copy: 'M8 7V3h13v13h-4v5H3V7h5Zm2 0h7v7h2V5h-9v2Zm5 2H5v10h10V9Z', cut: 'M9.64 7.64a3.5 3.5 0 1 0-1.41 1.41L11.17 12l-2.94 2.95a3.5 3.5 0 1 0 1.41 1.41L12.59 13.4 18 18.81V16l-4-4 4-4V5.19l-5.41 5.41-2.95-2.96ZM6.5 8A1.5 1.5 0 1 1 6.5 5a1.5 1.5 0 0 1 0 3Zm0 11a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Z', save: 'M3 5h12v2H3V5Zm0 6h12v2H3v-2Zm0 6h8v2H3v-2Zm16-4v4h4v2h-4v4h-2v-4h-4v-2h4v-4h2Z', recovery: 'M12 4a8 8 0 1 1-7.75 10H6.4A6 6 0 1 0 8 8l2 2H3V3l2.1 2.1A8 8 0 0 1 12 2v2Zm-1 3h2v5.2l3.2 1.9-1 1.7-4.2-2.5V7Z', trash: 'M8 3h8l1 2h4v2H3V5h4l1-2Zm-2 6h12l-1 12H7L6 9Zm3 2 .5 8h2L11 11H9Zm4 0-.5 8h2l.5-8h-2Z', toggle: 'M3 4h4v4H3V4Zm7 0h11v2H10V4ZM3 10h4v4H3v-4Zm7 0h11v2H10v-2ZM3 16h4v4H3v-4Zm7 0h11v2H10v-2Z' };
     return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[name]}"></path></svg>`;
@@ -103,10 +106,12 @@
     return hours ? `${hours}:${String(minutes).padStart(2, '0')}:${String(remainder).padStart(2, '0')}` : `${minutes}:${String(remainder).padStart(2, '0')}`;
   }
   function links(items = [...selected.values()]) { return items.filter(validVideo).map(item => `https://www.youtube.com/watch?v=${item.videoId}`).join('\n'); }
-  function notice(text, actionText, action, persistent = false, tone = 'status') {
+  function notice(text, actionText, action, persistent = false, tone = 'status', secondary = /** @type {{ text: string, action: () => any } | null} */ (null)) {
     noticeRevision++;
     const toast = /** @type {HTMLElement} */ (root.querySelector('.toast')); toast.replaceChildren(element('span', text, 'toast-message'));
-    if (actionText) toast.append(button(actionText, action));
+    if (actionText) toast.append(typeof action === 'string' ? flyoutLink(action, 'toast-link') : button(actionText, action));
+    if (actionText && typeof action === 'string') /** @type {HTMLElement} */ (toast.lastElementChild).textContent = actionText;
+    if (secondary) toast.append(button(secondary.text, secondary.action));
     if (text) { const close = button('', () => notice(''), 'icon'); close.innerHTML = svg('close'); close.setAttribute('aria-label', 'Dismiss notice'); toast.append(close); }
     toast.hidden = !text; toast.dataset.tone = tone; toast.setAttribute('role', tone === 'error' ? 'alert' : 'status'); clearTimeout(toastTimer);
     if (!persistent) toastTimer = setTimeout(() => { toast.hidden = true; }, 6500);
@@ -155,7 +160,7 @@
     const playlistPage = location.pathname === '/playlist';
     const pages = [...document.querySelectorAll(playlistPage ? SELECTORS.browsePage : SELECTORS.pageChildren)].filter(visible);
     const page = pages[pages.length - 1] || document;
-    const selector = playlistPage ? SELECTORS.playlistRow : ROWS;
+    const selector = playlistPage ? `${SELECTORS.playlistRow},${SELECTORS.playlistShortsTile}` : ROWS;
     return [...page.querySelectorAll(selector)].filter(row => visible(row) && !row.parentElement?.closest(ROWS)).map(row => ({ row, item: info(row) })).filter(entry => entry.item);
   }
   function reconcileSnapshot() {
@@ -287,7 +292,7 @@
   const sidebarShortcuts = [
     { key: 'history', label: 'History', href: '/feed/history' },
     { key: 'playlists', label: 'Playlists', href: '/feed/playlists' },
-    { key: 'watchLater', label: 'Watch Later', href: '/playlist?list=WL' }
+    { key: 'watchLater', label: 'Watch later', href: '/playlist?list=WL' }
   ];
   function matchesSidebarTarget(href, shortcut) {
     try {
@@ -305,7 +310,6 @@
     const link = element('a', '', className);
     link.dataset.ytMultiselectShortcut = shortcut.key;
     link.href = shortcut.href;
-    link.title = shortcut.label;
     link.setAttribute('aria-label', shortcut.label);
     link.innerHTML = svg(shortcut.key);
     link.append(element('span', shortcut.label));
@@ -355,12 +359,177 @@
       }
     }
   }
+  // Rail flyouts: hovering Watch Later or Playlists in the left rail (ours or
+  // YouTube's own entry) previews the list. Listeners live on the rails only.
+  // Nothing is fetched until a hover lasts FLYOUT_OPEN_MS; each preview is one
+  // first-page request, cached briefly, and its rendered rows are reused.
+  const FLYOUT_OPEN_MS = 200, FLYOUT_CLOSE_MS = 250, FLYOUT_TTL_MS = 60000;
+  const flyoutKinds = {
+    watchLater: { title: 'Watch later', message: 'PEEK', href: '/playlist?list=WL', empty: 'No videos in Watch later.' },
+    playlists: { title: 'Playlists', message: 'PLAYLIST_PEEK', href: '/feed/playlists', empty: 'No playlists yet.' }
+  };
+  const flyout = element('div', '', 'flyout');
+  flyout.hidden = true;
+  flyout.setAttribute('role', 'region');
+  root.append(flyout);
+  const flyoutCache = new Map(), flyoutLists = new WeakMap(), boundRails = new WeakSet();
+  let flyoutKey = /** @type {string | null} */ (null), flyoutAnchor = /** @type {HTMLAnchorElement | null} */ (null), flyoutOpenTimer = 0, flyoutCloseTimer = 0, flyoutRender = 0;
+  function railTarget(node) {
+    const anchor = /** @type {HTMLAnchorElement | null} */ (node?.closest?.('a[href]'));
+    if (!anchor) return null;
+    const shortcut = sidebarShortcuts.find(item => item.key in flyoutKinds && matchesSidebarTarget(anchor.href, item));
+    return shortcut ? { anchor, key: shortcut.key } : null;
+  }
+  function scheduleFlyoutClose(delay = FLYOUT_CLOSE_MS) {
+    clearTimeout(flyoutOpenTimer); clearTimeout(flyoutCloseTimer);
+    if (!flyout.hidden) flyoutCloseTimer = setTimeout(() => closeFlyout(false), delay);
+  }
+  function bindRail(rail) {
+    if (boundRails.has(rail)) return;
+    boundRails.add(rail);
+    rail.addEventListener('pointerover', event => {
+      if (event.pointerType === 'touch') return;
+      const target = railTarget(event.target);
+      if (target) {
+        clearTimeout(flyoutCloseTimer);
+        if (target.anchor === flyoutAnchor && !flyout.hidden) return;
+        clearTimeout(flyoutOpenTimer);
+        flyoutOpenTimer = setTimeout(() => openFlyout(target.anchor, target.key), flyout.hidden ? FLYOUT_OPEN_MS : 60);
+        return;
+      }
+      // Another rail entry (YouTube's You menu, for one) takes over at once.
+      scheduleFlyoutClose(event.target?.closest?.('a[href]') ? 0 : FLYOUT_CLOSE_MS);
+    }, { passive: true });
+    rail.addEventListener('pointerleave', () => scheduleFlyoutClose(), { passive: true });
+    rail.addEventListener('keydown', event => {
+      if (event.key !== 'ArrowRight' || event.altKey || event.ctrlKey || event.metaKey) return;
+      const target = railTarget(event.target);
+      if (target) { event.preventDefault(); openFlyout(target.anchor, target.key, true); }
+    });
+  }
+  function loadFlyout(key) {
+    const cached = flyoutCache.get(key);
+    if (cached && Date.now() - cached.at < FLYOUT_TTL_MS) return cached.promise;
+    const promise = send(flyoutKinds[key].message);
+    flyoutCache.set(key, { at: Date.now(), promise });
+    promise.catch(() => flyoutCache.delete(key));
+    return promise;
+  }
+  function navigateTo(href, event) {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    closeFlyout(false);
+    const target = new URL(href, location.origin).href, before = location.href;
+    // YouTube's router (via the MAIN-world helper) keeps the player and page state;
+    // a normal load is the fallback when it ignores the request.
+    document.dispatchEvent(new CustomEvent('yt-multiselect-navigate', { detail: target }));
+    setTimeout(() => { if (location.href === before && before !== target) location.href = target; }, 1500);
+  }
+  function flyoutLink(href, className) {
+    const link = /** @type {HTMLAnchorElement} */ (element('a', '', className));
+    link.href = href;
+    link.addEventListener('click', event => navigateTo(href, event));
+    return link;
+  }
+  function onFlyoutResize() { placeFlyout(); }
+  function placeFlyout() {
+    if (!flyoutAnchor?.isConnected) { closeFlyout(false); return; }
+    const rect = flyoutAnchor.getBoundingClientRect(), height = flyout.offsetHeight;
+    flyout.style.left = `${Math.round(rect.right + 8)}px`;
+    flyout.style.top = `${Math.round(Math.max(8, Math.min(rect.top, innerHeight - height - 8)))}px`;
+  }
+  function flyoutRows(key, data) {
+    const kind = flyoutKinds[key], list = element('div', '', 'flyout-list');
+    list.setAttribute('role', 'list');
+    const rows = key === 'watchLater' ? data.items || [] : data.playlists || [];
+    if (!rows.length) list.append(element('p', kind.empty, 'flyout-note'));
+    for (const item of rows) {
+      let link;
+      if (key === 'watchLater') {
+        link = flyoutLink(`/watch?v=${item.videoId}&list=WL`, 'flyout-item flyout-video');
+        const thumb = element('span', '', 'flyout-thumb'), image = /** @type {HTMLImageElement} */ (element('img'));
+        image.src = `https://i.ytimg.com/vi/${item.videoId}/mqdefault.jpg`; image.alt = ''; image.loading = 'lazy'; image.decoding = 'async';
+        thumb.append(image);
+        if (item.duration) thumb.append(element('span', item.duration, 'flyout-badge'));
+        const copy = element('span', '', 'flyout-copy');
+        copy.append(element('span', item.title, 'flyout-name'));
+        if (item.channel) copy.append(element('span', item.channel, 'flyout-meta'));
+        link.append(thumb, copy);
+      } else {
+        link = flyoutLink(`/playlist?list=${item.id}`, 'flyout-item flyout-row');
+        const icon = element('span', '', 'flyout-icon'); icon.innerHTML = svg('playlists');
+        link.append(icon, element('span', item.title, 'flyout-label'));
+        if (item.count) link.append(element('span', item.count.replace(/\s*videos?$/i, ''), 'flyout-trailing'));
+      }
+      link.setAttribute('role', 'listitem');
+      list.append(link);
+    }
+    const all = flyoutLink(kind.href, 'flyout-item flyout-row flyout-all');
+    const chevron = element('span', '', 'flyout-icon'); chevron.innerHTML = svg('chevron');
+    all.append(chevron, element('span', 'Show all', 'flyout-label'));
+    list.append(all);
+    return list;
+  }
+  function renderFlyout(key, state, data) {
+    const kind = flyoutKinds[key];
+    const heading = element('h2', '', 'flyout-title'), titleLink = flyoutLink(kind.href, 'flyout-title-link');
+    titleLink.textContent = kind.title; heading.append(titleLink);
+    let list;
+    if (state === 'loading') {
+      list = element('div', '', 'flyout-list'); list.setAttribute('aria-busy', 'true');
+      for (let index = 0; index < 3; index++) list.append(element('div', '', `flyout-skeleton flyout-skeleton-${key}`));
+    } else if (state === 'error') {
+      list = element('div', '', 'flyout-list'); list.append(element('p', `Couldn’t load ${kind.title}.`, 'flyout-note'));
+    } else {
+      list = flyoutLists.get(data);
+      if (!list) { list = flyoutRows(key, data); flyoutLists.set(data, list); }
+    }
+    flyout.setAttribute('aria-label', kind.title);
+    flyout.replaceChildren(heading, list);
+    placeFlyout();
+  }
+  async function openFlyout(anchor, key, focusFirst = false) {
+    clearTimeout(flyoutOpenTimer); clearTimeout(flyoutCloseTimer);
+    if (!backdrop.hidden || !anchor.isConnected) return;
+    if (flyoutKey === key && flyoutAnchor === anchor && !flyout.hidden) return;
+    flyoutKey = key; flyoutAnchor = anchor;
+    const render = ++flyoutRender;
+    if (flyout.hidden) { flyout.hidden = false; document.documentElement.setAttribute('data-yt-multiselect-flyout', ''); addEventListener('resize', onFlyoutResize, { passive: true }); }
+    renderFlyout(key, 'loading');
+    let state = 'ready', data = null;
+    try { data = await loadFlyout(key); } catch { state = 'error'; }
+    if (render !== flyoutRender || flyout.hidden) return;
+    renderFlyout(key, state, data);
+    if (focusFirst) /** @type {HTMLElement | null} */ (flyout.querySelector('.flyout-item,.flyout-title-link'))?.focus();
+  }
+  function closeFlyout(restoreFocus) {
+    clearTimeout(flyoutOpenTimer); clearTimeout(flyoutCloseTimer);
+    if (flyout.hidden) return;
+    flyoutRender++;
+    flyout.hidden = true; flyout.replaceChildren();
+    document.documentElement.removeAttribute('data-yt-multiselect-flyout');
+    removeEventListener('resize', onFlyoutResize);
+    if (restoreFocus) flyoutAnchor?.focus();
+    flyoutKey = null; flyoutAnchor = null;
+  }
+  flyout.addEventListener('pointerenter', () => clearTimeout(flyoutCloseTimer));
+  flyout.addEventListener('pointerleave', () => scheduleFlyoutClose());
+  flyout.addEventListener('keydown', event => {
+    if (event.key === 'Escape' || event.key === 'ArrowLeft') { event.preventDefault(); event.stopPropagation(); closeFlyout(true); return; }
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+    const items = [.../** @type {NodeListOf<HTMLElement>} */ (flyout.querySelectorAll('a'))], at = items.indexOf(/** @type {HTMLElement} */ (root.activeElement));
+    event.preventDefault();
+    items[(at + (event.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length]?.focus();
+  });
+  flyout.addEventListener('focusout', event => { if (!flyout.contains(/** @type {Node | null} */ (event.relatedTarget))) scheduleFlyoutClose(); });
+  flyout.addEventListener('focusin', () => clearTimeout(flyoutCloseTimer));
   function scan() {
     if (!observing?.length) observeTargets();
     if (!host.isConnected) (document.querySelector(SELECTORS.app) || document.documentElement).append(host);
     mountToggle();
     mountSidebarShortcuts();
     mountDrawerShortcuts();
+    for (const rail of document.querySelectorAll(`${SELECTORS.miniGuide},${SELECTORS.guideDrawer}`)) bindRail(rail);
     if (scope !== navigationScope()) { clearDrag(); scope = navigationScope(); closePanel(); showMenu(false); notice(''); selected.clear(); setSnapshot(null); lastAnchor = null; needsReload = false; if (enabled) readPlaylist(); }
     if (!enabled) {
       for (const row of document.querySelectorAll('.yt-multiselect-row')) releaseRow(row);
@@ -698,7 +867,7 @@
     if (operationStatus.activeJob?.id === id) operationStatus.activeJob.stopRequested = true;
     update();
   }
-  async function syncView(job) {
+  async function syncView(job, staleNotice = /** @type {(() => void) | null} */ (null)) {
     const capturedScope = scope, capturedUrl = location.href;
     const left = scrollX, top = scrollY;
     try {
@@ -713,12 +882,12 @@
     } catch {
       if (enabled && scope === capturedScope && location.href === capturedUrl) {
         needsReload = true; scan();
-        refreshNotice('Changes are saved. Refresh to update this playlist’s display.');
+        if (staleNotice) staleNotice(); else refreshNotice('Changes are saved. Refresh to update this playlist’s display.');
       }
       return false;
     }
   }
-  async function operation(type, args) {
+  async function operation(type, args, savedFromCopy = false) {
     if (working) throw new Error('Wait for the current step to finish.');
     const operationScope = scope; working = true; closeDialog(); closePanel(); showMenu(false); syncRows(); announce('Working…');
     try {
@@ -735,10 +904,14 @@
       const job = result.job;
       if (!result.stopped) deselect();
       const affectsCurrent = (['REMOVE', 'FINISH_MOVE', 'REORDER', 'SORT'].includes(type) && job?.sourceId === playlistId()) || (['TRANSFER', 'PASTE'].includes(type) && args.targetId === playlistId());
-      const updated = !affectsCurrent || await syncView(job);
+      const destination = ['TRANSFER', 'PASTE', 'FINISH_MOVE'].includes(type) && job?.targetId && job.targetId !== playlistId() && !result.stopped && job.phase !== 'ready_to_remove';
+      const doneText = type === 'FINISH_MOVE' ? `Moved to ${job?.targetBefore?.title || 'playlist'}.` : `Saved to ${job?.targetBefore?.title || 'playlist'}.`;
+      // When this page can't update in place (Shorts grids), one notice offers both the destination and a refresh.
+      const updated = !affectsCurrent || await syncView(job, destination ? () => savedNotice(job, `${doneText} Refresh to see this playlist’s changes.`, { text: 'Refresh', action: () => location.reload() }) : null);
       if (result.stopped) {
         if (updated) notice(`Stopped. ${job.removed?.length || job.reordered?.length || job.copied?.length || 0} changes verified.`, 'Review', recoveryDialog, true);
-      } else if (job?.phase === 'ready_to_remove') moveReview(job);
+      } else if (job?.phase === 'ready_to_remove') moveReview(job, savedFromCopy);
+      else if (updated && destination) savedNotice(job, doneText);
       else if (updated) announce(type === 'REMOVE' ? 'Videos deleted from playlist.' : type === 'FINISH_MOVE' ? 'Videos moved.' : ['REORDER', 'SORT'].includes(type) ? 'Playlist order updated.' : 'Videos saved.');
       return result;
     } finally { working = false; refreshStatus(); syncRows(); }
@@ -769,14 +942,18 @@
       if (navigationScope() !== capturedScope || !token.isConnected) return;
       const targetId = targetPlaylist(value); if (!targetId || targetId === sourceId) throw new Error('Choose a different destination playlist.');
       if (savedQueue) return operation('PASTE', { targetId, expectedQueueId: savedQueue.id });
-      if (args) return operation('TRANSFER', { ...args, kind, targetId, pickerVideoId: selection[0].videoId });
+      // Saving from a playlist you can edit runs as a verified move, so the
+      // result offers to remove the originals (or keep them) once copies check out.
+      if (args) return operation('TRANSFER', { ...args, kind: kind === 'copy' && snapshot?.editable ? 'move' : kind, targetId, pickerVideoId: selection[0].videoId }, kind === 'copy' && snapshot?.editable);
       const saved = await send('QUEUE_LINKS', { items: selection, kind: 'copy' });
       return operation('PASTE', { targetId, expectedQueueId: saved.queue.id });
     };
     const details = element('details'), input = element('input'); input.placeholder = 'Playlist URL'; input.setAttribute('aria-label', 'Playlist URL'); details.append(element('summary', 'Use a playlist link'), input, button('Save', () => save(input.value.trim()))); token.append(details); search.focus();
     try {
       const result = await send('PLAYLISTS', { videoId: selection[0].videoId }); if (!token.isConnected) return;
-      const playlists = (result.playlists || []).filter(item => (item.id || item.playlistId) !== sourceId).sort((a,b) => a.title.localeCompare(b.title));
+      const playlists = (result.playlists || []).filter(item => (item.id || item.playlistId) !== sourceId && (item.id || item.playlistId) !== 'WL').sort((a,b) => a.title.localeCompare(b.title));
+      // Watch later is always the first choice, except when saving from Watch later itself.
+      if (sourceId !== 'WL') playlists.unshift({ id: 'WL', title: 'Watch later' });
       const render = () => { choices.replaceChildren(); for (const item of playlists.filter(item => item.title.toLowerCase().includes(search.value.toLowerCase()))) choices.append(button(item.title, () => save(item.id || item.playlistId))); if (!choices.children.length) choices.append(element('p', 'No matching playlists.')); };
       search.addEventListener('input', render); render();
     } catch { if (token.isConnected) { choices.replaceChildren(element('p', 'Use a playlist link below.')); details.open = true; } }
@@ -790,11 +967,25 @@
   }
   function targetPlaylist(value) { try { return new URL(value).searchParams.get('list'); } catch { return /^(WL|LL|PL[A-Za-z0-9_-]+|UU[A-Za-z0-9_-]+|OLAK5uy_[A-Za-z0-9_-]+)$/.test(value) ? value : null; } }
   function pasteDialog() { return saveDialog(); }
-  function moveReview(job) {
-    const body = compact('Finish moving?'); body.append(element('p', `${job.items.length} destination copies are verified. Remove the originals from ${job.sourceBefore?.title || 'the source playlist'}?`));
+  // After a save or move, offer the destination as a link that stays until dismissed.
+  function savedNotice(job, text, secondary = null) {
+    if (job?.targetId) notice(text, `Go to ${job.targetBefore?.title || 'playlist'}`, `/playlist?list=${encodeURIComponent(job.targetId)}`, true, 'status', secondary);
+    else announce(text);
+  }
+  function moveReview(job, saved = false) {
+    const count = job.items.length, noun = count === 1 ? 'video' : 'videos', source = job.sourceBefore?.title || 'this playlist';
+    const body = compact(saved ? `Saved to ${job.targetBefore?.title || 'playlist'}` : 'Finish moving?');
+    body.append(element('p', saved ? `Also remove ${count === 1 ? 'this video' : `these ${count} videos`} from ${source}?` : `${count} destination copies are verified. Remove the originals from ${source}?`));
     listVideos(body, job.items);
-    const foot = compactActions(body, 'Remove originals', () => operation('FINISH_MOVE', { jobId: job.id }), true);
-    foot.firstChild.textContent = 'Keep copies'; foot.firstChild.replaceWith(button('Keep copies', async () => { await send('DISMISS', { jobId: job.id }); closePanel(); announce('Copies saved. Originals kept.'); }));
+    const foot = compactActions(body, saved ? `Remove from ${source}` : 'Remove originals', () => operation('FINISH_MOVE', { jobId: job.id }), true);
+    const keep = saved ? 'Keep here' : 'Keep copies';
+    const keepAll = async () => { await send('DISMISS', { jobId: job.id }); closePanel(); savedNotice(job, saved ? `Saved to ${job.targetBefore?.title || 'playlist'}. ${count} ${noun} kept here.` : 'Copies saved. Originals kept.'); };
+    foot.firstChild.replaceWith(button(keep, keepAll));
+    if (saved) {
+      // After a save, closing the prompt means "keep them here", so no move is left pending.
+      const close = /** @type {HTMLElement} */ (body.querySelector('.dialog-header button')), dismiss = button('', keepAll, 'icon');
+      dismiss.innerHTML = svg('close'); dismiss.setAttribute('aria-label', 'Close and keep videos here'); close.replaceWith(dismiss);
+    }
   }
   function pendingReview(job) {
     if (job.phase === 'ready_to_remove') return moveReview(job);
@@ -917,11 +1108,11 @@
     for (const node of found.length ? found : [document.body || document.documentElement]) pageObserver.observe(node, { childList: true, subtree: true });
   }
   observeTargets();
-  document.addEventListener('yt-navigate-finish', () => { observeTargets(); closeDialog(); scan(); });
+  document.addEventListener('yt-navigate-finish', () => { closeFlyout(false); observeTargets(); closeDialog(); scan(); });
   chrome.runtime.onMessage?.addListener(message => { if (message.type === 'TOGGLE') toggle(!enabled); });
   chrome.storage?.onChanged?.addListener((changes, area) => {
     if (area !== 'local') return;
-    if (changes.wlSyncInProgress) { watchLaterBusy = Boolean(changes.wlSyncInProgress.newValue); updateWatchLaterControls(); }
+    if (changes.wlSyncInProgress) { flyoutCache.delete('watchLater'); watchLaterBusy = Boolean(changes.wlSyncInProgress.newValue); updateWatchLaterControls(); }
     if (!changes.activeJob && !changes.queue && !changes.history && !changes.historyCount) return;
     statusRevision++;
     for (const key of ['activeJob', 'queue']) if (changes[key]) operationStatus[key] = changes[key].newValue || null;

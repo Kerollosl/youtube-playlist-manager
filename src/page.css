@@ -214,3 +214,37 @@ html[dark] .yt-multiselect-row.yt-multiselect-chosen {
 .yt-multiselect-enabled[draggable=true] {
   cursor:grab!important;
 }
+/* Hover accent for every left-rail entry (YouTube's and ours): icon and label take the native blue. */
+ytd-mini-guide-entry-renderer :is(a,yt-icon,.title),
+ytd-guide-entry-renderer :is(a,yt-icon,.title),
+.yt-multiselect-sidebar-link,
+.yt-multiselect-drawer-link {
+  transition:color 120ms ease-out,fill 120ms ease-out;
+}
+ytd-mini-guide-entry-renderer a:hover :is(yt-icon,.title),
+ytd-guide-entry-renderer a:hover :is(yt-icon,.title,yt-formatted-string),
+ytd-mini-guide-renderer .yt-multiselect-sidebar-link:hover,
+.yt-multiselect-drawer-link:hover {
+  color:#065fd4!important;
+  fill:currentColor;
+}
+html[dark] ytd-mini-guide-entry-renderer a:hover :is(yt-icon,.title),
+html[dark] ytd-guide-entry-renderer a:hover :is(yt-icon,.title,yt-formatted-string),
+html[dark] ytd-mini-guide-renderer .yt-multiselect-sidebar-link:hover,
+html[dark] .yt-multiselect-drawer-link:hover {
+  color:#3ea6ff!important;
+}
+@media(prefers-reduced-motion:reduce) {
+  ytd-mini-guide-entry-renderer :is(a,yt-icon,.title),ytd-guide-entry-renderer :is(a,yt-icon,.title),.yt-multiselect-sidebar-link,.yt-multiselect-drawer-link { transition:none; }
+}
+/* While a rail flyout is open, keep YouTube's own contextual rail menu (You) out of its way.
+   YouTube still closes that menu itself when the pointer leaves You. */
+html[data-yt-multiselect-flyout] ytd-popup-container > tp-yt-iron-dropdown:has(.ytSheetViewModelContextual) {
+  visibility:hidden!important;
+}
+/* YouTube opens its You hover menu at left:24px, on top of the compact rail, so it
+   covers History, Playlists and Watch later. Dock it against the rail's edge instead.
+   Matched by its own links so other contextual menus keep their placement. */
+ytd-app:not([guide-persistent-and-visible]) ytd-popup-container > tp-yt-iron-dropdown:has(.ytSheetViewModelContextual a[href="/feed/history"]):has(a[href="/playlist?list=WL"]) {
+  left:72px!important;
+}

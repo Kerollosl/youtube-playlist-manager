@@ -466,3 +466,67 @@ test('empty read rejects conflicting canonical identity and account change durin
   }]);
   await assert.rejects(changed.run({ type: 'read', playlistId: 'PLtest' }), /account changed/);
 });
+
+test('peek reads only the first page, skips recommendations, caps items and returns display fields only', async () => {
+  const recommended = { playlistVideoRenderer: { ...row('rec', OTHER).playlistVideoRenderer, style: 'PLAYLIST_VIDEO_RENDERER_STYLE_RECOMMENDED_VIDEO' } };
+  const data = initial([recommended, row('one'), row('two', OTHER), row('three'), continuation('page-two')]);
+  const { run, calls } = page([data]);
+  const result = await run({ type: 'peek', playlistId: 'PLtest', limit: 2 });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].body.browseId, 'VLPLtest');
+  assert.deepEqual(JSON.parse(JSON.stringify(result.items)), [
+    { videoId: VIDEO, title: 'Video', channel: 'Channel', duration: '' },
+    { videoId: OTHER, title: 'Video', channel: 'Channel', duration: '' }
+  ]);
+  await assert.rejects(page([]).run({ type: 'peek', playlistId: 'PLtest', limit: 500 }), /Invalid item limit/);
+  await assert.rejects(page([]).run({ type: 'peek' }), /valid playlist ID/);
+});
+
+test('navigationEndpoint accepts only same-origin watch, playlist and feed paths', () => {
+  const sandbox = { URL };
+  vm.createContext(sandbox);
+  vm.runInContext(INNERTUBE_SOURCE, sandbox);
+  const nav = sandbox.YTInnertube.navigationEndpoint;
+  assert.equal(nav('/watch?v=abcdefghijk&list=WL').watchEndpoint.playlistId, 'WL');
+  assert.equal(nav('/playlist?list=PLtest').browseEndpoint.browseId, 'VLPLtest');
+  assert.equal(nav('/feed/playlists').browseEndpoint.browseId, 'FEplaylist_aggregation');
+  for (const bad of ['https://evil.example/watch?v=abcdefghijk', '/watch?v=short', '/feed/history', 'javascript:alert(1)']) assert.equal(nav(bad), null, bad);
+});
+
+const shortTile = (setVideoId, videoId = VIDEO, playlistId = 'PLtest') => ({ richItemRenderer: { content: { shortsLockupViewModel: {
+  entityId: setVideoId, overlayMetadata: { primaryText: { content: `Short ${setVideoId}` } },
+  onTap: { innertubeCommand: { reelWatchEndpoint: { videoId, playlistId } } },
+  menuOnTap: { innertubeCommand: { showSheetCommand: { items: [
+    { playlistEditEndpoint: { playlistId, actions: [{ setVideoId, action: 'ACTION_REMOVE_VIDEO' }] } },
+    { playlistEditEndpoint: { playlistId, actions: [{ setVideoId, action: 'ACTION_MOVE_VIDEO_AFTER' }] } }
+  ] } } }
+} } } });
+const shortsGrid = (tiles, tail = [continuation('end')]) => ({
+  microformat: { microformatDataRenderer: { urlCanonical: 'https://www.youtube.com/playlist?list=PLtest' } },
+  contents: { twoColumnBrowseResultsRenderer: { tabs: [{ tabRenderer: { selected: true, content: { sectionListRenderer: {
+    contents: [{ itemSectionRenderer: { contents: [{ richGridRenderer: { contents: tiles, style: 'RICH_GRID_STYLE_SHORTS_GRID_SLIM' } }] } }, ...tail]
+  } } } }] } }
+});
+
+test('all-Shorts playlists read from the Shorts grid with exact occurrence IDs', async () => {
+  const appended = { onResponseReceivedActions: [{ appendContinuationItemsAction: { continuationItems: [shortTile('c', VIDEO), continuation('end')] } }] };
+  const { run, calls } = page([shortsGrid([shortTile('a'), shortTile('b', OTHER)], [continuation('more')]), appended, {}]);
+  const result = await run({ type: 'read', playlistId: 'PLtest' });
+  assert.equal(result.complete, true);
+  assert.equal(result.editable, true);
+  assert.equal(result.canReorder, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(result.items.map(item => [item.setVideoId, item.videoId]))), [['a', VIDEO], ['b', OTHER], ['c', VIDEO]]);
+  assert.deepEqual(calls.map(call => call.body.continuation ?? call.body.browseId), ['VLPLtest', 'more', 'end']);
+});
+
+test('Shorts grids that point elsewhere, repeat occurrences or lack IDs stay safe', async () => {
+  const foreign = await page([shortsGrid([shortTile('a', VIDEO, 'PLother')]), {}]).run({ type: 'read', playlistId: 'PLtest' });
+  assert.equal(foreign.complete, false);
+  const repeated = await page([shortsGrid([shortTile('a'), shortTile('a', OTHER)]), {}]).run({ type: 'read', playlistId: 'PLtest' });
+  assert.equal(repeated.complete, false);
+  const bare = shortTile('a'); bare.richItemRenderer.content.shortsLockupViewModel.menuOnTap = {};
+  const readOnly = await page([shortsGrid([bare]), {}]).run({ type: 'read', playlistId: 'PLtest' });
+  assert.equal(readOnly.complete, true);
+  assert.equal(readOnly.editable, false);
+  assert.equal(readOnly.items[0].setVideoId, null);
+});

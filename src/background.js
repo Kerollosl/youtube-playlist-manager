@@ -3,7 +3,7 @@ import { youtubeCommand } from './youtube-api.js';
 import { youtubeRefresh } from './youtube-view.js';
 import { saveJob, archiveJob, hydrateJobs } from './job-store.js';
 import { measure, newTimings } from './timings.js';
-import { assertAccount, exactItems, copyItems, removeItems, assertCopied, counts, reorderPlan, sortPlan, reorderItems } from './operations.js';
+import { assertAccount, exactItems, copyItems, addedCounts, removeItems, assertCopied, counts, reorderPlan, sortPlan, reorderItems } from './operations.js';
 
 let busy = false;
 /** @type {{ jobId: string | null, stopRequested: boolean } | null} */
@@ -95,6 +95,9 @@ async function run(message) {
     try { return await read(message.tabId, message.playlistId, message.pickerVideoId || await savedProbe(), undefined, timings); }
     finally { await recordTimings(timings, 'read', 'checked'); }
   }
+  // Rail flyout previews: one request each, first page only.
+  if (message.type === 'PEEK') return api(message.tabId, { type: 'peek', playlistId: 'WL', limit: 20 });
+  if (message.type === 'PLAYLIST_PEEK') return api(message.tabId, { type: 'library', maxPages: 1 });
   if (message.type === 'PLAYLISTS') return api(message.tabId, { type: 'playlists', videoId: message.videoId || await savedProbe() });
   if (message.type === 'STATUS') {
     if (message.detailed) {
@@ -159,7 +162,7 @@ async function run(message) {
       if (activeJob.removed?.length || ['remove', 'remove_batch'].includes(activeJob.intent?.kind)) throw new Error('Removal already started. Review the saved operation.');
       const destination = await read(message.tabId, activeJob.targetId, activeJob.items[0]?.videoId, activeJob.fingerprint, timings);
       assertCopied(activeJob, destination);
-      const actual = counts(destination.items), baseline = counts(activeJob.targetBefore.items), added = counts(activeJob.items);
+      const actual = counts(destination.items), baseline = counts(activeJob.targetBefore.items), added = addedCounts(activeJob);
       if (Object.entries(added).some(([id, count]) => (actual[id] || 0) !== (baseline[id] || 0) + count)) throw new Error('Conflicting destination counts. Review the saved operation.');
       // Assign only after verification so failed checks leave the saved job untouched.
       job = activeJob; job.timings = timings; job.stopRequested = false;
@@ -332,7 +335,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     return true;
   }
   // Sender identity determines the tab; webpage data cannot redirect an operation.
-  const allowed = ['STOP', 'PERFORMANCE', 'SYNC_VIEW', 'READ', 'PLAYLISTS', 'STATUS', 'QUEUE', 'QUEUE_LINKS', 'DISMISS', 'FINISH_MOVE', 'CHECK_OPERATION', 'PASTE', 'TRANSFER', 'REMOVE', 'SORT', 'REORDER'];
+  const allowed = ['STOP', 'PERFORMANCE', 'SYNC_VIEW', 'READ', 'PLAYLISTS', 'PEEK', 'PLAYLIST_PEEK', 'STATUS', 'QUEUE', 'QUEUE_LINKS', 'DISMISS', 'FINISH_MOVE', 'CHECK_OPERATION', 'PASTE', 'TRANSFER', 'REMOVE', 'SORT', 'REORDER'];
   if (!message || !allowed.includes(message.type)) { respond({ ok: false, error: 'Unsupported action.' }); return; }
   run({ ...message, tabId: sender.tab.id }).then(result => respond({ ...result, ok: true })).catch(error => respond({ ok: false, error: error.message, jobId: error.jobId }));
   return true;

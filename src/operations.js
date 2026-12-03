@@ -39,12 +39,21 @@ export function exactItems(keys, snapshot) {
   });
 }
 
+// Videos already in the destination are skipped, like YouTube's own Save.
+// Watch later cannot hold duplicates at all, so adding one again is a no-op
+// that would never verify. Each missing video is added once.
+export function addedCounts(job) {
+  const baseline = counts(job.targetBefore.items), out = Object.create(null);
+  for (const item of job.items) if (!baseline[item.videoId]) out[item.videoId] = 1;
+  return out;
+}
+
 export function assertCopied(job, destination) {
   assertAccount(destination, job.fingerprint);
   if (destination.playlistId !== job.targetId) throw new Error('The destination changed.');
   const actual = counts(destination.items);
   const baseline = counts(job.targetBefore.items);
-  const added = counts(job.items);
+  const added = addedCounts(job);
   for (const [videoId, count] of Object.entries(added)) {
     if ((actual[videoId] || 0) < (baseline[videoId] || 0) + count) {
       throw new Error('A destination copy is missing. Source videos will be kept.');
@@ -153,13 +162,23 @@ export async function reorderItems(job, plan, io) {
 
 export async function copyItems(job, io) {
   const baseline = counts(job.targetBefore.items);
+  const toAdd = (items, planned) => items.filter(item => !baseline[item.videoId] && !planned.has(item.videoId) && planned.add(item.videoId));
+  const plannedBefore = new Set();
   let processed = 0;
   for (const batch of chunks(job.items)) {
     await io.beforeBatch?.();
-    const beforeAdded = counts(job.items.slice(0, processed));
-    const expectedAdded = counts(job.items.slice(0, processed + batch.length));
-    const actions = batch.map(item => ({ action: 'ACTION_ADD_VIDEO', addedVideoId: item.videoId }));
-    job.intent = { kind: 'add_batch', videoIds: batch.map(item => item.videoId), batchSize: batch.length };
+    const planned = new Set(plannedBefore), adds = toAdd(batch, planned);
+    const beforeAdded = counts([...plannedBefore].map(videoId => ({ videoId })));
+    const expectedAdded = counts([...planned].map(videoId => ({ videoId })));
+    if (!adds.length) {
+      // Everything in this batch is already in the destination.
+      processed += batch.length;
+      job.copied.push(...batch.map(item => item.setVideoId));
+      await io.save(job);
+      continue;
+    }
+    const actions = adds.map(item => ({ action: 'ACTION_ADD_VIDEO', addedVideoId: item.videoId }));
+    job.intent = { kind: 'add_batch', videoIds: adds.map(item => item.videoId), batchSize: adds.length };
     await io.save(job);
     let mutationError;
     try { await editBatch(io, job.targetId, actions); }
@@ -172,7 +191,7 @@ export async function copyItems(job, io) {
       assertAccount(after, job.fingerprint);
       if (after.playlistId !== job.targetId) throw new Error('The destination changed.');
       const actual = counts(after.items);
-      const ids = Object.keys(expectedAdded);
+      const ids = adds.map(item => item.videoId);
       const exact = ids.every(id => (actual[id] || 0) === (baseline[id] || 0) + expectedAdded[id]);
       const unchanged = ids.every(id => (actual[id] || 0) === (baseline[id] || 0) + (beforeAdded[id] || 0));
       observed = Object.fromEntries(ids.map(id => [id, actual[id] || 0]));
@@ -186,6 +205,7 @@ export async function copyItems(job, io) {
       throw new Error(mutationError?.message || `Copy batch could not be verified after ${job.verification.attempts} checks. Stopped; no source videos were removed.`);
     }
     processed += batch.length;
+    for (const videoId of planned) plannedBefore.add(videoId);
     job.copied.push(...batch.map(item => item.setVideoId));
     job.intent = null;
     await io.save(job);

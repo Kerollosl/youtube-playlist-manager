@@ -58,10 +58,10 @@ test('lost mutation response is reconciled by exact count, without blind retry',
   assert.equal(io.calls.length, 1);
   assert.equal(io.states.WL.items.length, 2);
 });
-test('existing video presence is insufficient proof of a new copy', () => {
+test('videos already in the destination count as saved; missing ones still block removal', () => {
   const op = job(); op.targetBefore.items = [structuredClone(a)];
-  const result = { ...target, items: [a, b] };
-  assert.throws(() => assertCopied(op, result), /missing/);
+  assert.doesNotThrow(() => assertCopied(op, { ...target, items: [a, b] }));
+  assert.throws(() => assertCopied(op, { ...target, items: [a] }), /missing/);
 });
 test('a destination deletion or account switch prevents source removal', async () => {
   const io = memoryIO(); const op = job(); await copyItems(op, io);
@@ -149,15 +149,31 @@ test('up to fifty videos use one mutation request and one verification read', as
   assert.equal(op.copied.length, 50);
 });
 
-test('multiple copy batches verify cumulative duplicate counts without replay', async () => {
+test('multiple copy batches verify cumulative counts without replay', async () => {
   const io = memoryIO(), op = job();
-  op.items = Array.from({ length: 51 }, (_, index) => ({ ...a, setVideoId: `set-${index}` }));
-  io.states.PLdest.items = [{ ...a, setVideoId: 'existing' }];
+  op.items = Array.from({ length: 51 }, (_, index) => ({ ...a, videoId: `vid${String(index).padStart(8, '0')}`, setVideoId: `set-${index}` }));
+  io.states.PLdest.items = [];
   op.targetBefore = structuredClone(io.states.PLdest);
   await copyItems(op, io);
   assert.deepEqual(io.calls.map(call => call.actions.length), [50, 1]);
-  assert.equal(io.states.PLdest.items.length, 52);
+  assert.equal(io.states.PLdest.items.length, 51);
   assert.equal(op.copied.length, 51);
+});
+
+test('copies skip videos already in the destination and repeated selections (Watch later cannot hold duplicates)', async () => {
+  const io = memoryIO(), op = job();
+  op.items = [{ ...a, setVideoId: 'one' }, { ...a, setVideoId: 'two' }, { ...b, setVideoId: 'three' }];
+  io.states.PLdest.items = [{ ...b, setVideoId: 'existing' }];
+  op.targetBefore = structuredClone(io.states.PLdest);
+  await copyItems(op, io);
+  assert.deepEqual(io.calls.map(call => call.actions.map(action => action.addedVideoId)), [[a.videoId]]);
+  assert.equal(io.states.PLdest.items.length, 2);
+  assert.equal(op.copied.length, 3);
+  const allThere = job(); allThere.items = [{ ...b, setVideoId: 'x' }]; allThere.targetBefore = structuredClone(io.states.PLdest);
+  const before = io.calls.length;
+  await copyItems(allThere, io);
+  assert.equal(io.calls.length, before);
+  assert.equal(allThere.copied.length, 1);
 });
 
 test('multiple removal batches verify the cumulative remaining occurrence order', async () => {
