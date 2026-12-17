@@ -59,9 +59,13 @@ https://www.youtube.com/watch?v=lmnopqrstuv
 
 ## YT Summary in Gemini
 
-Select one or more videos, then choose **More → YT Summary**. This copies `/YT` followed by the selected video links, one per line. Press **Option+Space** (your configured Gemini shortcut), paste into Gemini, and send. If pasting does not activate the skill, choose **YT** from Gemini’s `/` skill menu before sending. The extension uses your existing skill; it does not create one.
+Select one or more videos, then choose **More → YT Summary**. This copies `/YT` followed by the selected video links, one per line. On a playlist you can edit, a panel then offers to delete those videos (**Delete**, with the usual backup and verification) or **Keep** them. Press **Option+Space** (your configured Gemini shortcut), paste into Gemini, and send. If pasting does not activate the skill, choose **YT** from Gemini’s `/` skill menu before sending. The extension uses your existing skill; it does not create one.
 
 Chrome provides no public extension API to open its built-in Gemini chat and submit a custom skill. Opening Gemini and sending remain manual. If clipboard access fails, the extension displays a selectable prompt for manual copying. No Gemini permissions or API key are needed.
+
+## NotebookLM
+
+Select videos, then choose **More → NotebookLM**. The extension opens NotebookLM, creates a notebook and adds the links, 50 per notebook. Stay on that tab until the links appear; you need to be signed in to NotebookLM. For Watch later, open it, select all and choose NotebookLM. NotebookLM only imports public videos with a transcript.
 
 ## Move videos
 
@@ -86,7 +90,7 @@ If a playlist cannot be read, open the error’s **Details → Check playlist re
 
 ## Privacy
 
-The extension runs only on `https://www.youtube.com/`. It stores selections and backups locally and sends playlist operations directly to YouTube. It does not request cookie access through Chrome, send telemetry, or upload anything to NotebookLM automatically. Authorization stays inside the YouTube page.
+The extension runs on `https://www.youtube.com/`, and on `https://notebook.google.com/` only when you choose NotebookLM. It stores selections and backups locally and sends playlist operations directly to YouTube. It does not request cookie access through Chrome, send telemetry, or send anything to NotebookLM unless you choose that action. Authorization stays inside the YouTube page.
 
 ## Reorder the current playlist
 

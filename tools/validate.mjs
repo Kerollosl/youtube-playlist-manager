@@ -6,14 +6,14 @@ const root = path.resolve(import.meta.dirname, '..');
 const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json')));
 assert.equal(manifest.manifest_version, 3);
 assert.match(manifest.version, /^\d+\.\d+\.\d+$/);
-assert.deepEqual(manifest.host_permissions, ['https://www.youtube.com/*']);
+assert.deepEqual(manifest.host_permissions, ['https://www.youtube.com/*', 'https://notebook.google.com/*']);
 assert.ok(!manifest.permissions.includes('cookies'));
 const files = [manifest.background.service_worker, manifest.action.default_popup, ...Object.values(manifest.icons), ...manifest.content_scripts.flatMap(script => [...script.js, ...(script.css || [])])];
 assert.ok(manifest.description.length <= 132, 'Manifest description is over 132 characters');
 assert.deepEqual(manifest.web_accessible_resources, [{
   resources: ['src/popup.html'], matches: ['https://www.youtube.com/*']
 }], 'Only the embedded panel entry point should be web-accessible, only to YouTube');
-files.push('src/ui.css', 'src/popup.css', 'src/popup.js', 'src/watch-later.js', 'src/watch-later-worker.js');
+files.push('src/ui.css', 'src/popup.css', 'src/popup.js', 'src/watch-later.js', 'src/watch-later-worker.js', 'src/notebooklm.js');
 assert.deepEqual(manifest.permissions.slice().sort(), ['clipboardWrite', 'scripting', 'storage']);
 for (const file of files) assert.ok(fs.existsSync(path.join(root, file)), `Missing ${file}`);
 for (const file of fs.readdirSync(path.join(root, 'src')).filter(file => file.endsWith('.js'))) {

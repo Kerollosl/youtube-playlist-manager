@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Multiselect Tools for Playlists",
-  "version": "1.9.0",
+  "version": "1.10.0",
   "description": "Multiselect, batch save, move and sort for YouTube playlists, plus sync new uploads from chosen playlists to Watch Later.",
   "author": "Kerollos Lowandy",
   "minimum_chrome_version": "111",
@@ -29,7 +29,8 @@
     "clipboardWrite"
   ],
   "host_permissions": [
-    "https://www.youtube.com/*"
+    "https://www.youtube.com/*",
+    "https://notebook.google.com/*"
   ],
   "web_accessible_resources": [
     {

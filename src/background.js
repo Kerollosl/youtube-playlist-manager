@@ -1,3 +1,4 @@
+import { sendToNotebookLM } from './notebooklm.js';
 import { runWatchLaterSync, watchLaterStatus } from './watch-later-worker.js';
 import { youtubeCommand } from './youtube-api.js';
 import { youtubeRefresh } from './youtube-view.js';
@@ -323,6 +324,10 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (sender.id !== chrome.runtime.id || !sender.tab || !sender.url?.startsWith('https://www.youtube.com/')) return;
   if (message?.type === 'STYLES') {
     fetch(chrome.runtime.getURL('src/ui.css')).then(response => response.text()).then(css => respond({ ok: true, css })).catch(() => respond({ ok: false }));
+    return true;
+  }
+  if (message?.type === 'NOTEBOOKLM') {
+    sendToNotebookLM(message.urls).then(result => respond({ ok: true, ...result })).catch(error => respond({ ok: false, error: error.message }));
     return true;
   }
   // One-click Watch Later sync from the in-page menu (no config UI). Same engine as the panel's "Sync now".

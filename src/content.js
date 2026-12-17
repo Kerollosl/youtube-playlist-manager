@@ -624,6 +624,7 @@
     };
     group('Summarize');
     add('summary', 'YT Summary', 'Copy /YT and selected links for Gemini · ⌥Space, then paste', ytSummary, !selected.size);
+    add('link', 'NotebookLM', 'Add the selected videos to a new notebook', notebookSummary, !selected.size);
     divide(); group('Organize');
     add('copy', 'Copy selection', 'Keep a reusable copy for another playlist', () => queueSelection('copy'), !selected.size);
     const editReason = !selected.size ? 'Select videos first' : needsReload ? 'Refresh YouTube before editing again' : !exact ? 'Wait for the complete playlist to load' : !snapshot?.editable ? 'This playlist is not editable' : null;
@@ -631,7 +632,7 @@
     add('toggle', 'Move in this playlist…', editReason || (!reorderable ? 'Open a playlist that supports reordering' : 'Move the selection to the top, bottom, or a custom position'), reorderDialog, !reorderable);
     add('all', selected.size ? 'Sort selected videos…' : 'Sort playlist…', selected.size ? `Order only the ${selected.size} selected videos` : 'Order the entire playlist by title, channel, or duration', sortDialog, needsReload || !snapshot?.complete || !snapshot?.editable || !snapshot?.canReorder || !snapshot?.items.length || Boolean(selected.size && !exact));
     divide();
-    add('trash', 'Delete from playlist…', editReason || 'Review titles before permanent removal', deleteSelected, Boolean(editReason), true);
+    add('trash', 'Delete from playlist…', editReason || 'Review titles before permanent removal', () => deleteSelected(), Boolean(editReason), true);
     if (focusedText) menuButtons().find(node => node.textContent === focusedText)?.focus();
   }
   // One click: run a Watch Later sync with the saved playlists and report the result in the status toast.
@@ -715,6 +716,8 @@
     const instructions = 'Press ⌥Space to open Gemini, then paste. If YT is not activated, choose it from Gemini’s / skill menu before sending.';
     try {
       await navigator.clipboard.writeText(text);
+      // Where the originals can be removed, offer that before clearing the selection.
+      if (exactSelection() && snapshot.editable) { deleteSelected(true); return; }
       deselect();
       notice('YT prompt copied. Press ⌥Space to open Gemini, then paste.', 'Help', () => {
         const body = dialog('YT Summary'); body.append(element('p', instructions)); footer(body);
@@ -725,6 +728,13 @@
       const area = element('textarea'); area.value = text; area.readOnly = true; area.setAttribute('aria-label', 'YT Summary prompt');
       body.append(area); footer(body); area.focus(); area.select();
     }
+  }
+  async function notebookSummary() {
+    const urls = links(); if (!urls) return;
+    announce('Adding links to NotebookLM. Stay on the new tab until they appear.');
+    const { added, notebooks } = await send('NOTEBOOKLM', { urls: urls.split('\n') });
+    deselect();
+    announce(`${added} ${added === 1 ? 'link' : 'links'} added to ${notebooks === 1 ? 'a new notebook' : `${notebooks} new notebooks`}.`);
   }
   function download(name, content, type = 'application/json') { const url = URL.createObjectURL(new Blob([content], { type })); const anchor = element('a'); anchor.href = url; anchor.download = name; root.append(anchor); anchor.click(); anchor.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); }
   async function readerDialog() {
@@ -853,12 +863,19 @@
   function compactActions(body, label, handler, danger = false) {
     const foot = element('div', '', 'footer'); foot.append(button('Cancel', closePanel), button(label, handler, `text ${danger ? 'danger' : 'primary'}`)); body.append(foot); return foot;
   }
-  function deleteSelected() {
+  function deleteSelected(summarized = false) {
     const args = selectionArgs(), capturedScope = scope, count = selected.size;
-    const body = compact(`Delete ${count} ${count === 1 ? "video" : "videos"}?`);
-    body.append(element('p', `Permanently remove from ${snapshot.title || 'this playlist'}. A playlist backup is saved first.`));
+    const body = compact(summarized ? 'YT prompt copied' : `Delete ${count} ${count === 1 ? "video" : "videos"}?`);
+    if (summarized) body.append(element('p', 'Press ⌥Space to open Gemini, then paste.'));
+    body.append(element('p', `${summarized ? `Also delete ${count === 1 ? 'this video' : `these ${count} videos`}? ` : ''}Permanently remove from ${snapshot.title || 'this playlist'}. A playlist backup is saved first.`));
     listVideos(body, [...selected.values()]);
-    compactActions(body, `Delete ${count}`, () => { if (navigationScope() !== capturedScope) throw new Error('The playlist changed. Select videos again.'); return operation('REMOVE', args); }, true);
+    const foot = compactActions(body, `Delete ${count}`, () => { if (navigationScope() !== capturedScope) throw new Error('The playlist changed. Select videos again.'); return operation('REMOVE', args); }, true);
+    if (!summarized) return;
+    // The summary already succeeded, so keeping the videos also finishes the selection.
+    const keepAll = () => { closePanel(); deselect(); };
+    foot.firstChild.replaceWith(button('Keep', keepAll));
+    const close = button('', keepAll, 'icon'); close.innerHTML = svg('close'); close.setAttribute('aria-label', 'Close and keep videos');
+    body.querySelector('.dialog-header button').replaceWith(close);
   }
   async function stopOperation() {
     const id = operationStatus.activeJob?.id;
