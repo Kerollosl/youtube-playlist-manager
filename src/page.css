@@ -28,6 +28,9 @@ html[dark] #yt-multiselect-toggle {
   fill:currentColor;
 }
 /* Two actions share one native-style control, immediately before Multiselect. */
+/* #end is pinned to its content width below, so #center must not shrink under its
+   own content either, or the mic button spills into our controls. */
+ytd-masthead:has(#yt-watch-later-controls) #center { min-width:min-content; }
 ytd-masthead #end:has(> #yt-watch-later-controls) {
   flex:0 0 auto;
   width:max-content;
@@ -107,28 +110,27 @@ html[dark] #yt-watch-later-controls {
   #yt-watch-later-controls .yt-watch-later-sync,#yt-watch-later-controls .yt-quick-sort { width:44px; padding:0; }
   #yt-watch-later-controls { margin-inline:0; }
 }
+/* Matches YouTube's compact rail entries: 48x40 icon-only pills, 2px apart. */
 ytd-mini-guide-renderer .yt-multiselect-sidebar-link {
   display:flex;
-  flex-direction:column;
   align-items:center;
   justify-content:center;
   flex-shrink:0;
   box-sizing:border-box;
-  width:64px;
-  min-height:76px;
-  padding:16px 0 14px;
-  border-radius:10px;
+  width:48px;
+  height:40px;
+  margin:0 0 2px;
+  border-radius:9999px;
   color:var(--yt-spec-text-primary,#0f0f0f);
-  font:400 10px/16px Roboto,Arial,sans-serif;
   text-decoration:none;
 }
+ytd-mini-guide-renderer .yt-multiselect-sidebar-link span { display:none; }
 html[dark] ytd-mini-guide-renderer .yt-multiselect-sidebar-link {
   color:var(--yt-spec-text-primary,#f1f1f1);
 }
 ytd-mini-guide-renderer .yt-multiselect-sidebar-link svg {
   width:24px;
   height:24px;
-  margin-bottom:6px;
   fill:currentColor;
 }
 ytd-mini-guide-renderer .yt-multiselect-sidebar-link:hover,
