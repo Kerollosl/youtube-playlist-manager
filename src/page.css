@@ -110,21 +110,31 @@ html[dark] #yt-watch-later-controls {
   #yt-watch-later-controls .yt-watch-later-sync,#yt-watch-later-controls .yt-quick-sort { width:44px; padding:0; }
   #yt-watch-later-controls { margin-inline:0; }
 }
-/* Matches YouTube's compact rail entries: 48x40 icon-only pills, 2px apart. */
+/* Labeled shortcuts in the compact rail. YouTube's own entries are 48px wide from
+   x=12; ours are 64px and pulled 8px left so they share the same center line and the
+   label fits inside the 72px rail. */
 ytd-mini-guide-renderer .yt-multiselect-sidebar-link {
   display:flex;
+  flex-direction:column;
   align-items:center;
   justify-content:center;
+  gap:2px;
   flex-shrink:0;
   box-sizing:border-box;
-  width:48px;
-  height:40px;
-  margin:0 0 2px;
-  border-radius:9999px;
+  width:64px;
+  height:56px;
+  margin:0 0 2px -8px;
+  border-radius:12px;
   color:var(--yt-spec-text-primary,#0f0f0f);
+  font:400 10px/14px Roboto,Arial,sans-serif;
   text-decoration:none;
 }
-ytd-mini-guide-renderer .yt-multiselect-sidebar-link span { display:none; }
+ytd-mini-guide-renderer .yt-multiselect-sidebar-link span {
+  max-width:60px;
+  overflow:hidden;
+  white-space:nowrap;
+  text-overflow:ellipsis;
+}
 html[dark] ytd-mini-guide-renderer .yt-multiselect-sidebar-link {
   color:var(--yt-spec-text-primary,#f1f1f1);
 }
