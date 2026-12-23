@@ -10,6 +10,7 @@ if (Array.isArray(savedOrder) && savedOrder.length === fixtureItems.length && ne
 const fixtureStorage = { history: [], queue: null };
 const storageListeners = [];
 let fixtureReads = 0;
+function setActiveJob(job) { fixtureStorage.activeJob = job; storageListeners.forEach(listener => listener({ activeJob: { newValue: job } }, 'local')); }
 window.chrome = {
   runtime: {
     getURL: path => new URL('../' + path, location.href).href,
@@ -35,6 +36,17 @@ window.chrome = {
         fixtureStorage.queue = { id: crypto.randomUUID(), kind: message.kind, sourceId: 'WL', items: message.items || fixtureItems.filter(item => message.keys.includes(item.setVideoId)), savedAt: Date.now() };
         return { ok: true, queue: structuredClone(fixtureStorage.queue) };
       }
+      if (message.type === 'DISMISS') { window.fixtureDismissed = (window.fixtureDismissed || 0) + 1; setActiveJob(null); return { ok: true }; }
+      if (message.type === 'FINISH_MOVE') {
+        const job = fixtureStorage.activeJob;
+        if (job?.phase !== 'ready_to_remove' || job.id !== message.jobId) return { ok: false, error: 'There is no verified move to finish.' };
+        const keys = new Set(job.items.map(item => item.setVideoId));
+        fixtureItems.splice(0, fixtureItems.length, ...fixtureItems.filter(item => !keys.has(item.setVideoId)));
+        setActiveJob(null);
+        return { ok: true, job: { ...job, phase: 'completed' } };
+      }
+      // Like the service worker, a saved operation blocks every new one until it is reviewed.
+      if (fixtureStorage.activeJob && ['TRANSFER', 'PASTE', 'REMOVE', 'SORT', 'REORDER'].includes(message.type)) return { ok: false, error: 'Review or stop the saved operation before starting another.' };
       if (url.searchParams.get('scenario') === 'late-copy' && message.type === 'TRANSFER') {
         fixtureStorage.activeJob = { id: 'late-demo', kind: 'copy', phase: 'interrupted', sourceId: 'WL', targetId: message.targetId, items: fixtureItems.filter(item => message.keys.includes(item.setVideoId)) };
         return { ok: false, error: 'YouTube did not return a complete playlist.', jobId: 'late-demo' };
@@ -43,6 +55,12 @@ window.chrome = {
         const job = { ...fixtureStorage.activeJob, phase: 'completed' }; fixtureStorage.activeJob = null;
         document.getElementById('results').textContent = 'Read-only verification completed. No adds replayed.';
         return { ok: true, job };
+      }
+      if (message.type === 'TRANSFER' && message.kind === 'move') {
+        // Saving from an editable playlist: copies are "verified" and the originals wait for a decision.
+        const job = { id: 'move-demo', fingerprint: 'demo', kind: 'move', phase: 'ready_to_remove', sourceId: 'WL', targetId: message.targetId, sourceBefore: { playlistId: 'WL', title: 'Watch later' }, targetBefore: { playlistId: message.targetId, title: 'Research notes' }, items: structuredClone(fixtureItems.filter(item => message.keys.includes(item.setVideoId))) };
+        setActiveJob(job);
+        return { ok: true, job: structuredClone(job) };
       }
       if (message.type === 'PLAYLISTS') return { ok: true, playlists: [{ playlistId: 'PLdemo', title: 'Research notes' }] };
       if (message.type === 'REMOVE') {

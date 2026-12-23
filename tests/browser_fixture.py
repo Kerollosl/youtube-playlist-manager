@@ -238,6 +238,58 @@ class BrowserFixture(unittest.TestCase):
         page.get_by_role('button', name='Sort', exact=True).click()
         expect(page.locator('.toast')).to_contain_text('Couldn’t complete this step')
         self.assertEqual(page.locator('.yt-multiselect-checkbox:checked').count(), 1)
+    def test_closing_the_save_prompt_keeps_videos_and_leaves_no_pending_move(self):
+        closers = {
+            'keep': lambda page: page.locator('.panel').get_by_role('button', name='Keep here', exact=True).click(),
+            'close': lambda page: page.get_by_role('button', name='Close and keep videos here', exact=True).click(),
+            'escape': lambda page: page.keyboard.press('Escape'),
+            'outside': lambda page: page.locator('.summary h1').click(),
+            'row': lambda page: page.locator('ytd-playlist-video-renderer').nth(3).click(),
+            'menu': lambda page: page.locator('[data-action=menu]').click(),
+            'exit': lambda page: page.locator('[data-action=close]').click(),
+        }
+        for name, close in closers.items():
+            with self.subTest(close=name):
+                page = self.open_page()
+                page.locator('.yt-multiselect-checkbox').first.press('Space')
+                page.locator('[data-action=save]').click()
+                page.get_by_role('button', name='Research notes', exact=True).click()
+                expect(page.locator('.panel')).to_contain_text('Also remove this video from Watch later?')
+                self.assertEqual(page.evaluate('fixtureStorage.activeJob.phase'), 'ready_to_remove')
+                close(page)
+                expect(page.locator('.panel')).to_be_hidden()
+                # Every way of closing the prompt means "keep them here": no move stays pending.
+                page.wait_for_function('fixtureStorage.activeJob === null', timeout=3000)
+                self.assertEqual(page.evaluate('window.fixtureDismissed'), 1)
+                self.assertEqual(page.locator('ytd-playlist-video-renderer').count(), 5)
+                if name != 'exit': expect(page.locator('.toast')).to_contain_text('1 video kept here')
+                page.close()
+    def test_operation_after_escaping_the_save_prompt_is_not_blocked(self):
+        page = self.open_page()
+        page.locator('.yt-multiselect-checkbox').first.press('Space')
+        page.locator('[data-action=save]').click()
+        page.get_by_role('button', name='Research notes', exact=True).click()
+        expect(page.locator('.panel')).to_contain_text('Also remove this video')
+        page.keyboard.press('Escape')
+        page.locator('.yt-multiselect-checkbox').first.press('Space')
+        page.locator('[data-action=menu]').click()
+        page.get_by_role('menuitem', name='Delete from playlist', exact=False).click()
+        page.get_by_role('button', name='Delete 1', exact=True).click()
+        page.wait_for_function('document.querySelectorAll("ytd-playlist-video-renderer").length === 4', timeout=3000)
+    def test_save_prompt_remove_runs_the_verified_removal_without_dismissing(self):
+        page = self.open_page()
+        page.locator('.yt-multiselect-checkbox').first.press('Space')
+        page.locator('[data-action=save]').click()
+        page.get_by_role('button', name='Research notes', exact=True).click()
+        # Save reviews the pending move, and this prompt already is that review.
+        page.locator('[data-action=save]').click()
+        expect(page.locator('.panel')).to_contain_text('Also remove this video')
+        self.assertEqual(page.evaluate('fixtureStorage.activeJob.phase'), 'ready_to_remove')
+        page.get_by_role('button', name='Remove from Watch later', exact=True).click()
+        page.wait_for_function('document.querySelectorAll("ytd-playlist-video-renderer").length === 4')
+        expect(page.locator('.toast')).to_contain_text('Moved to Research notes')
+        self.assertIsNone(page.evaluate('window.fixtureDismissed ?? null'))
+        self.assertIsNone(page.evaluate('fixtureStorage.activeJob'))
     def test_watch_later_header_has_quick_sync_and_an_in_page_panel(self):
         page = self.open_page()
         page.locator('#yt-multiselect-toggle').click()  # Both actions work with selection off.

@@ -77,6 +77,8 @@
   /** @type {{ activeJob: any, queue: any, history: any[], busy: boolean, historyCount?: number }} */
   let operationStatus = { activeJob: null, queue: null, history: [], busy: false };
   let watchLaterControls, headerSyncButton, headerConfigButton, watchLaterBusy = false;
+  // A panel can register what closing it means. Every close route then runs it once.
+  let panelDismiss = /** @type {(() => any) | null} */ (null), dismissing = /** @type {Promise<any>} */ (Promise.resolve());
 
   function svg(name) {
     if (name === 'settings') return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m19.4 13 .1-1-.1-1 2-1.6-2-3.4-2.4 1a8 8 0 0 0-1.7-1L15 3h-4l-.4 3a8 8 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.6-.1 1 .1 1-2 1.6 2 3.4 2.4-1a8 8 0 0 0 1.7 1l.4 3h4l.4-3a8 8 0 0 0 1.7-1l2.4 1 2-3.4-2-1.6ZM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Z"/></svg>';
@@ -853,9 +855,13 @@
     if (after) target = snapshot.items.slice(snapshot.items.findIndex(entry => entry.setVideoId === item.setVideoId) + 1).find(entry => !groupDrag.selectedIds.has(entry.setVideoId));
     return { row, after, placement: target ? { position: 'before', beforeId: target.setVideoId } : { position: 'bottom' } };
   }
-  function closePanel() { panel.hidden = true; panel.replaceChildren(); host.removeAttribute('data-panel-open'); }
+  function closePanel() {
+    const dismiss = panelDismiss; panelDismiss = null;
+    panel.hidden = true; panel.replaceChildren(); host.removeAttribute('data-panel-open');
+    if (dismiss) dismissing = Promise.resolve().then(dismiss).catch(report);
+  }
   function compact(title) {
-    closeDialog(); showMenu(false); notice(''); panel.replaceChildren(); panel.hidden = false; host.setAttribute('data-panel-open', '');
+    closeDialog(); closePanel(); showMenu(false); notice(''); panel.hidden = false; host.setAttribute('data-panel-open', '');
     panel.setAttribute('role', 'region'); panel.setAttribute('aria-label', title); panel.tabIndex = -1;
     const header = element('div', '', 'dialog-header'), close = button('', () => { closePanel(); /** @type {HTMLElement} */ (root.querySelector('[data-action="menu"]')).focus(); }, 'icon');
     close.innerHTML = svg('close'); close.setAttribute('aria-label', 'Close panel'); header.append(element('h2', title), close); panel.append(header); panel.focus(); return panel;
@@ -909,6 +915,8 @@
     const operationScope = scope; working = true; closeDialog(); closePanel(); showMenu(false); syncRows(); announce('Working…');
     try {
       let result;
+      // A prompt closed just now may still be archiving its saved operation.
+      await dismissing;
       try { result = await send(type, args); }
       catch (/** @type {any} */ error) {
         if (!['TRANSFER', 'PASTE'].includes(type)) throw error;
@@ -976,6 +984,8 @@
     } catch { if (token.isConnected) { choices.replaceChildren(element('p', 'Use a playlist link below.')); details.open = true; } }
   }
   async function saveDialog() {
+    // The save prompt is already the review of its own pending move.
+    if (panelDismiss) { panel.focus(); return; }
     const capturedScope = scope, status = await send('STATUS'); if (navigationScope() !== capturedScope) return;
     if (status.activeJob) return pendingReview(status.activeJob);
     if (selected.size) return transferDialog('copy');
@@ -994,15 +1004,16 @@
     const body = compact(saved ? `Saved to ${job.targetBefore?.title || 'playlist'}` : 'Finish moving?');
     body.append(element('p', saved ? `Also remove ${count === 1 ? 'this video' : `these ${count} videos`} from ${source}?` : `${count} destination copies are verified. Remove the originals from ${source}?`));
     listVideos(body, job.items);
-    const foot = compactActions(body, saved ? `Remove from ${source}` : 'Remove originals', () => operation('FINISH_MOVE', { jobId: job.id }), true);
-    const keep = saved ? 'Keep here' : 'Keep copies';
-    const keepAll = async () => { await send('DISMISS', { jobId: job.id }); closePanel(); savedNotice(job, saved ? `Saved to ${job.targetBefore?.title || 'playlist'}. ${count} ${noun} kept here.` : 'Copies saved. Originals kept.'); };
-    foot.firstChild.replaceWith(button(keep, keepAll));
-    if (saved) {
-      // After a save, closing the prompt means "keep them here", so no move is left pending.
-      const close = /** @type {HTMLElement} */ (body.querySelector('.dialog-header button')), dismiss = button('', keepAll, 'icon');
-      dismiss.innerHTML = svg('close'); dismiss.setAttribute('aria-label', 'Close and keep videos here'); close.replaceWith(dismiss);
-    }
+    const foot = compactActions(body, saved ? `Remove from ${source}` : 'Remove originals', () => { panelDismiss = null; return operation('FINISH_MOVE', { jobId: job.id }); }, true);
+    const capturedScope = scope, kept = saved ? `Saved to ${job.targetBefore?.title || 'playlist'}. ${count} ${noun} kept here.` : 'Copies saved. Originals kept.';
+    if (!saved) { foot.firstChild.replaceWith(button('Keep copies', async () => { await send('DISMISS', { jobId: job.id }); closePanel(); savedNotice(job, kept); })); return; }
+    // After a save, closing the prompt means "keep them here", so no move is left pending.
+    // That holds for every way out: Keep here, the close button, Escape, a click elsewhere,
+    // picking another video, the menu, leaving the page or leaving selection mode.
+    panelDismiss = async () => { await send('DISMISS', { jobId: job.id }); if (enabled && navigationScope() === capturedScope) savedNotice(job, kept); };
+    foot.firstChild.replaceWith(button('Keep here', closePanel));
+    const close = /** @type {HTMLElement} */ (body.querySelector('.dialog-header button')), dismiss = button('', closePanel, 'icon');
+    dismiss.innerHTML = svg('close'); dismiss.setAttribute('aria-label', 'Close and keep videos here'); close.replaceWith(dismiss);
   }
   function pendingReview(job) {
     if (job.phase === 'ready_to_remove') return moveReview(job);
