@@ -47,3 +47,22 @@ test('429 backoff retries then returns the final response', async () => {
   assert.equal(r2.status, 429);
   assert.deepEqual(w2, [1000, 2000]);
 });
+test('timeoutMs limits each attempt separately and a timed-out attempt is not retried', async () => {
+  const signals = [];
+  let n = 0;
+  globalThis.fetch = async (_url, init) => { signals.push(init.signal); return { status: ++n < 3 ? 429 : 200, headers: { get: () => null } }; };
+  const order = [];
+  const r = await IT.fetchWithBackoff('u', { method: 'POST' }, { timeoutMs: 50, sleep: async () => { order.push('wait'); }, beforeRetry: attempt => { order.push(`retry ${attempt}`); } });
+  assert.equal(r.status, 200);
+  assert.equal(new Set(signals).size, 3);
+  assert.ok(signals.every(signal => signal instanceof AbortSignal && !signal.aborted));
+  assert.deepEqual(order, ['wait', 'retry 1', 'wait', 'retry 2']);
+  let sent = 0;
+  globalThis.fetch = (_url, init) => { sent++; return new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(new Error('aborted')))); };
+  await assert.rejects(IT.fetchWithBackoff('u', {}, { timeoutMs: 5 }), /aborted/);
+  assert.equal(sent, 1);
+  globalThis.fetch = async () => ({ status: 429, headers: { get: () => null } });
+  sent = 0;
+  await assert.rejects(IT.fetchWithBackoff('u', {}, { sleep: async () => {}, beforeRetry: () => { sent++; throw new Error('account changed'); } }), /account changed/);
+  assert.equal(sent, 1);
+});

@@ -36,7 +36,27 @@ const picker = (playlistId = 'PLtest') => ({ contents: [{ addToPlaylistRenderer:
   playlists: [{ playlistAddToOptionRenderer: { playlistId, title: { simpleText: 'Test' } } }]
 } }] });
 
-function page(responses, configOverrides = {}) {
+// Virtual clock: timers fire in time order, one per macrotask, with no real waiting.
+function virtualTimers() {
+  let now = 0, sequence = 0, pumping = false;
+  const queue = new Map();
+  const schedule = () => { if (!pumping && queue.size) { pumping = true; setImmediate(pump); } };
+  function pump() {
+    pumping = false;
+    const next = [...queue.entries()].sort((a, b) => a[1].at - b[1].at || a[0] - b[0])[0];
+    if (!next) return;
+    queue.delete(next[0]); now = next[1].at; next[1].fn();
+    schedule();
+  }
+  return {
+    setTimeout: (fn, ms = 0) => { const id = ++sequence; queue.set(id, { at: now + ms, fn }); schedule(); return id; },
+    clearTimeout: id => { queue.delete(id); },
+    now: () => now
+  };
+}
+const rateLimited = retryAfter => () => ({ ok: false, status: 429, headers: { get: name => name === 'Retry-After' ? retryAfter : null } });
+
+function page(responses, configOverrides = {}, timers = { setTimeout, clearTimeout }) {
   const calls = [];
   const config = {
     INNERTUBE_CONTEXT: { client: { clientName: 'WEB', clientVersion: '2.current' },
@@ -47,8 +67,10 @@ function page(responses, configOverrides = {}) {
   const sandbox = { location: { origin: 'https://www.youtube.com' },
     window: { ytcfg: { get: key => config[key] } },
     document: { cookie: 'SAPISID=test-secret-cookie' },
-    crypto: webcrypto, TextEncoder, URL, AbortController, setTimeout, clearTimeout,
+    crypto: webcrypto, TextEncoder, URL, AbortController, setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout,
     fetch: async (url, options) => {
+      // Like the real fetch, a request whose signal is already aborted is never sent.
+      if (options.signal?.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
       calls.push({ url, options, body: JSON.parse(options.body) });
       const next = responses.shift();
       if (typeof next === 'function') return next(calls.at(-1), config, sandbox.document);
@@ -180,6 +202,34 @@ test('HTTP 200 error, unknown and unreadable mutation responses fail closed', as
       action: 'ACTION_ADD_VIDEO', addedVideoId: VIDEO
     } }), /rejected|unknown|unreadable/);
   }
+});
+
+const addOne = { type: 'edit', playlistId: 'PLtest', expectedFingerprint: FINGERPRINT, action: { action: 'ACTION_ADD_VIDEO', addedVideoId: VIDEO } };
+const hang = call => new Promise((_, reject) => call.options.signal.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError'))));
+
+test('the 25 s limit applies to each attempt, so waiting out a rate limit does not abort the retry', async () => {
+  const clock = virtualTimers();
+  const { run, calls } = page([rateLimited('30'), rateLimited('30'), { status: 'STATUS_SUCCEEDED' }], {}, clock);
+  const result = await run(addOne);
+  assert.equal(result.acknowledged, true);
+  assert.equal(calls.length, 3);
+  assert.equal(clock.now(), 60000);
+  const read = page([rateLimited('30'), initial([row('one')])], {}, virtualTimers());
+  assert.equal((await read.run({ type: 'read', playlistId: 'PLtest' })).complete, true);
+});
+
+test('an attempt that hangs times out as unknown and is never sent again', async () => {
+  const clock = virtualTimers();
+  const { run, calls } = page([rateLimited('1'), hang, { status: 'STATUS_SUCCEEDED' }], {}, clock);
+  await assert.rejects(run(addOne), /outcome is unknown/);
+  assert.equal(calls.length, 2);
+  assert.equal(clock.now(), 26000);
+});
+
+test('an account change while waiting out a rate limit stops before the retry', async () => {
+  const { run, calls } = page([(_call, config) => { config.DATASYNC_ID = 'changed-account'; return rateLimited('30')(); }, { status: 'STATUS_SUCCEEDED' }], {}, virtualTimers());
+  await assert.rejects(run(addOne), /account changed/);
+  assert.equal(calls.length, 1);
 });
 
 test('stops pagination when the signed-in account changes', async () => {

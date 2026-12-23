@@ -92,19 +92,33 @@
     return url.href;
   }
 
+  // One attempt. The timeout covers this attempt alone, never the wait before a
+  // retry, so a rate-limited request is not aborted while it is backing off.
+  async function fetchOnce(url, init, timeoutMs) {
+    if (!timeoutMs) return root.fetch(url, init);
+    const controller = new root.AbortController();
+    const timer = root.setTimeout(() => controller.abort(), timeoutMs);
+    try { return await root.fetch(url, { ...init, signal: controller.signal }); }
+    finally { root.clearTimeout(timer); }
+  }
+
   // fetch() that waits and retries on HTTP 429 (rate limited, request not
   // processed, so retrying a mutation is safe). Honours Retry-After (seconds,
   // capped at 30s), otherwise 1s, 2s, 4s. Returns the final response.
+  // options.timeoutMs limits each attempt; an attempt that times out or fails
+  // is never retried. options.beforeRetry runs after each wait and may throw
+  // to stop (the caller rechecks the signed-in account there).
   async function fetchWithBackoff(url, init, options = {}) {
     const retries = options.retries ?? 3;
     const sleep = options.sleep || ((ms) => new Promise((resolve) => root.setTimeout(resolve, ms)));
     let response;
     for (let attempt = 0; ; attempt++) {
-      response = await root.fetch(url, init);
+      response = await fetchOnce(url, init, options.timeoutMs);
       if (response.status !== 429 || attempt >= retries) return response;
       const retryAfter = Number(response.headers?.get?.('Retry-After'));
       const wait = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter, 30) * 1000 : 1000 * 2 ** attempt;
       await sleep(wait);
+      await options.beforeRetry?.(attempt + 1);
     }
   }
 

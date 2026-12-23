@@ -115,19 +115,22 @@ export async function youtubeCommand(command) {
     assertSession();
     const headers = IT.buildHeaders({ get: config, context, authorization, accountIndex, delegated });
     const url = { href: IT.endpointUrl(config, path) };
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 25000);
-    let response;
+    let response, sessionError = /** @type {any} */ (null);
     try {
+      // The 25 s limit is per attempt. A 429 was not processed, so waiting it out
+      // must not use up the limit and turn a known outcome into an unknown one.
       response = await IT.fetchWithBackoff(url.href, {
-        method: 'POST', credentials: 'include', headers, signal: controller.signal,
+        method: 'POST', credentials: 'include', headers,
         body: JSON.stringify({ context, ...body })
+      }, {
+        timeoutMs: 25000,
+        // A retry is a new request: the same account must still be signed in.
+        beforeRetry: () => { try { assertSession(); } catch (error) { sessionError = error; throw error; } }
       });
     } catch {
+      if (sessionError) throw sessionError;
       throw new Error(mutation ? 'YouTube request interrupted; outcome is unknown. Refresh before retrying.'
         : 'Could not read YouTube. Check your connection and try again.');
-    } finally {
-      clearTimeout(timeout);
     }
     if (!response.ok) throw new Error(`YouTube request failed (HTTP ${response.status}).${mutation ? ' Refresh before retrying.' : ''}`);
     let data;
