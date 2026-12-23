@@ -98,6 +98,7 @@
   function playlistId() { return new URL(location.href).searchParams.get('list'); }
   function navigationScope() { const url = new URL(location.href); return url.searchParams.get('list') ? `playlist:${url.searchParams.get('list')}` : `${url.pathname}?${url.searchParams.toString()}`; }
   function validVideo(item) { return /^[A-Za-z0-9_-]{11}$/.test(item?.videoId || ''); }
+  function plural(count, noun) { return `${count} ${count === 1 ? noun : `${noun}s`}`; }
   function rowDuration(row) {
     const text = row.querySelector(SELECTORS.duration)?.textContent.trim();
     if (!/^\d+(?::[0-5]\d){1,2}$/.test(text || '')) return null;
@@ -131,12 +132,14 @@
     if (!result?.ok) throw Object.assign(new Error(result?.error || 'Could not reach playlist tools. Reload YouTube and try again.'), { jobId: result?.jobId });
     return result;
   }
-  let byIndex = new Map(), byVideo = new Map(), byOccurrence = new Map();
+  let byIndex = new Map(), byVideo = new Map(), byOccurrence = new Map(), selectable = 0;
   function setSnapshot(value) {
-    snapshot = value; byIndex.clear(); byVideo.clear(); byOccurrence.clear();
+    snapshot = value; byIndex.clear(); byVideo.clear(); byOccurrence.clear(); selectable = 0;
     for (const item of value?.items || []) {
       byIndex.set(item.index, item); byOccurrence.set(item.setVideoId, item);
       byVideo.set(item.videoId, byVideo.has(item.videoId) ? null : item);
+      // An entry without a usable video ID cannot be selected, so "all" must not count it.
+      if (validVideo(item)) selectable++;
     }
   }
   function canonical(item) { return { ...item, key: item.setVideoId ? `entry:${item.setVideoId}` : item.key }; }
@@ -190,13 +193,13 @@
     if (toggleButton) { toggleButton.title = enabled ? 'Exit video selection' : 'Select videos'; toggleButton.setAttribute('aria-label', toggleButton.title); }
     // Hidden selection UI needs no video enumeration or toolbar rendering.
     if (!enabled) return;
-    const count = snapshot?.complete && snapshot.playlistId === playlistId() ? snapshot.items.length : (entries || loadedRows()).length;
+    const count = snapshot?.complete && snapshot.playlistId === playlistId() ? selectable : (entries || loadedRows()).length;
     const label = /** @type {HTMLElement} */ (root.querySelector('.count'));
     const queued = operationStatus.queue?.items?.length || 0, active = operationStatus.activeJob;
     if (!selected.size && active) label.replaceChildren(document.createTextNode(active.phase === 'ready_to_remove' ? 'Move ready' : 'Operation saved'));
     else if (!selected.size && queued) label.replaceChildren(document.createTextNode(`${queued}`), element('small', ` ready to ${operationStatus.queue.kind === 'move' ? 'move' : 'copy'}`));
     else label.replaceChildren(document.createTextNode(`${selected.size}`), element('small', ` / ${count}`), document.createTextNode(' selected'));
-    label.title = active ? 'A saved operation needs attention' : queued && !selected.size ? `${queued} videos ready to ${operationStatus.queue.kind}` : `${selected.size} of ${count} ${snapshot?.complete ? 'playlist' : 'loaded'} videos selected`;
+    label.title = active ? 'A saved operation needs attention' : queued && !selected.size ? `${plural(queued, 'video')} ready to ${operationStatus.queue.kind}` : `${selected.size} of ${count} ${snapshot?.complete ? 'playlist' : 'loaded'} videos selected`;
     const duration = /** @type {HTMLElement} */ (root.querySelector('.duration')), durations = [...selected.values()].map(item => item.durationSeconds);
     const known = durations.filter(value => Number.isFinite(value) && value >= 0);
     const missing = durations.length - known.length;
@@ -555,6 +558,9 @@
           if (event.target !== rowBoxes.get(row)) event.preventDefault();
           event.stopImmediatePropagation();
           const current = info(row); if (!current || working) return; closePanel(); showMenu(false);
+          // In selection mode a click picks videos. Drop any text range the click itself made
+          // (Shift-click, double-click) so it cannot take over the copy shortcut afterwards.
+          getSelection()?.removeAllRanges();
           const choose = !selected.has(current.key), entries = loadedRows();
           const from = entries.findIndex(entry => entry.item.key === lastAnchor), to = entries.findIndex(entry => entry.row === row);
           const range = /** @type {MouseEvent} */ (event).shiftKey && from >= 0 ? entries.slice(Math.min(from, to), Math.max(from, to) + 1) : [{ item: current }];
@@ -615,7 +621,7 @@
     menuSignature = signature;
     const focusedText = menu.contains(root.activeElement) ? root.activeElement?.textContent : null;
     menu.replaceChildren();
-    if (!selected.size) menu.append(element('p', queued ? `${queued} saved videos ready. Select videos to use selection actions.` : 'Click videos to select them, then choose an action.', 'menu-hint'));
+    if (!selected.size) menu.append(element('p', queued ? `${plural(queued, 'saved video')} ready. Select videos to use selection actions.` : 'Click videos to select them, then choose an action.', 'menu-hint'));
     const group = text => menu.append(element('span', text, 'menu-label'));
     const divide = () => menu.append(element('hr'));
     const add = (icon, text, description, handler, disabled = false, danger = false) => {
@@ -632,7 +638,7 @@
     const editReason = !selected.size ? 'Select videos first' : needsReload ? 'Refresh YouTube before editing again' : !exact ? 'Wait for the complete playlist to load' : !snapshot?.editable ? 'This playlist is not editable' : null;
     add('cut', 'Cut selection', editReason || 'Move only after destination copies are verified', cutDialog, Boolean(editReason));
     add('toggle', 'Move in this playlist…', editReason || (!reorderable ? 'Open a playlist that supports reordering' : 'Move the selection to the top, bottom, or a custom position'), reorderDialog, !reorderable);
-    add('all', selected.size ? 'Sort selected videos…' : 'Sort playlist…', selected.size ? `Order only the ${selected.size} selected videos` : 'Order the entire playlist by title, channel, or duration', sortDialog, needsReload || !snapshot?.complete || !snapshot?.editable || !snapshot?.canReorder || !snapshot?.items.length || Boolean(selected.size && !exact));
+    add('all', selected.size ? 'Sort selected videos…' : 'Sort playlist…', selected.size ? `Order only the ${plural(selected.size, 'selected video')}` : 'Order the entire playlist by title, channel, or duration', sortDialog, needsReload || !snapshot?.complete || !snapshot?.editable || !snapshot?.canReorder || !snapshot?.items.length || Boolean(selected.size && !exact));
     divide();
     add('trash', 'Delete from playlist…', editReason || 'Review titles before permanent removal', () => deleteSelected(), Boolean(editReason), true);
     if (focusedText) menuButtons().find(node => node.textContent === focusedText)?.focus();
@@ -665,7 +671,7 @@
       const args = { playlistId: current.playlistId, expectedFingerprint: current.fingerprint, keys, expectedOrder: keys, sortBy: 'duration', descending: true };
       // With selection mode on, the shared flow updates rows in place and shows progress.
       if (enabled) { quickSortPending = false; await operation('SORT', args); return; }
-      announce(`Sorting ${keys.length} videos, longest first…`);
+      announce(`Sorting ${plural(keys.length, 'video')}, longest first…`);
       const result = await send('SORT', args);
       if (navigationScope() !== capturedScope) return;
       if (result.stopped) notice('Sort stopped before finishing.', 'Review', recoveryDialog, true);
@@ -709,7 +715,7 @@
   });
   async function copyLinks(items = [...selected.values()]) {
     const text = links(items); if (!text) return;
-    try { await navigator.clipboard.writeText(text); deselect(); announce(`${items.length} links copied. Paste into NotebookLM.`); }
+    try { await navigator.clipboard.writeText(text); deselect(); announce(`${plural(text.split('\n').length, 'link')} copied. Paste into NotebookLM.`); }
     catch { const body = dialog('Selected video links'); body.append(element('p', 'Copy these links, one per line.')); const area = element('textarea'); area.value = text; area.readOnly = true; area.setAttribute('aria-label', 'Selected video links'); body.append(area); footer(body); area.focus(); area.select(); }
   }
   async function ytSummary() {
@@ -754,7 +760,7 @@
       try {
         const result = await send('READ', { playlistId: id, pickerVideoId: probe }); if (!body.isConnected) return;
         if (enabled && id === playlistId() && !needsReload) { setSnapshot(result); reconcileSnapshot(); scan(); }
-        output.replaceChildren(element('p', `${result.title}: ${result.complete ? `Complete · ${result.items.length} videos` : 'Incomplete'}. ${result.editable ? 'Editable.' : 'Editing unavailable.'}`));
+        output.replaceChildren(element('p', `${result.title}: ${result.complete ? `Complete · ${plural(result.items.length, 'video')}` : 'Incomplete'}. ${result.editable ? 'Editable.' : 'Editing unavailable.'}`));
         for (const warning of result.warnings || []) output.append(element('p', warning, 'error'));
         const details = element('textarea'); details.readOnly = true; details.setAttribute('aria-label', 'Reader diagnostics');
         details.value = JSON.stringify({ version: chrome.runtime.getManifest().version, complete: result.complete, editable: result.editable, items: result.items.length, pages: result.pages, warnings: result.warnings, structure: result.diagnostics }, null, 2); const disclosure = element('details', '', 'diagnostics'); disclosure.append(element('summary', 'Technical details'), details); output.append(disclosure);
@@ -789,7 +795,7 @@
   async function queueSelection(kind) {
     if (!selected.size) throw new Error('Select videos first.');
     const result = exactSelection() ? await send('QUEUE', { ...selectionArgs(), kind }) : kind === 'copy' ? await send('QUEUE_LINKS', { items: [...selected.values()], kind }) : (() => { throw new Error('Open an editable playlist before cutting.'); })();
-    operationStatus.queue = result.queue; deselect(); notice(`${result.queue.items.length} videos ready to ${kind === 'move' ? 'move' : 'copy to another playlist'}.`, 'Choose playlist', saveDialog, true); return result;
+    operationStatus.queue = result.queue; deselect(); notice(`${plural(result.queue.items.length, 'video')} ready to ${kind === 'move' ? 'move' : 'copy to another playlist'}.`, 'Choose playlist', saveDialog, true); return result;
   }
   function cutDialog() { return queueSelection('move'); }
   function reorderArgs() {
@@ -799,7 +805,7 @@
   function reorderDialog() {
     const args = reorderArgs(), items = [...snapshot.items], capturedScope = scope;
     const body = compact('Move in this playlist');
-    body.append(element('p', `${selected.size} selected videos will keep their playlist order.`));
+    body.append(element('p', selected.size === 1 ? '1 selected video will move.' : `${selected.size} selected videos will keep their playlist order.`));
     const place = values => {
       if (navigationScope() !== capturedScope) throw new Error('The playlist changed. Select videos again.');
       return operation('REORDER', { ...args, ...values });
@@ -825,7 +831,7 @@
     const chosen = new Set(args.keys), first = snapshot.items.findIndex(item => chosen.has(item.setVideoId));
     const consecutive = snapshot.items.slice(first, first + chosen.size).every(item => chosen.has(item.setVideoId));
     const body = compact(selected.size ? `Sort ${chosen.size} selected ${chosen.size === 1 ? 'video' : 'videos'}` : 'Sort playlist');
-    body.append(element('p', selected.size ? consecutive ? 'Only selected videos are sorted, within their current positions.' : 'Selected videos are sorted and moved to the top. Other videos keep their order.' : `Order all ${snapshot.items.length} videos. Duplicate entries are kept.`));
+    body.append(element('p', selected.size ? consecutive ? 'Only selected videos are sorted, within their current positions.' : 'Selected videos are sorted and moved to the top. Other videos keep their order.' : `Order all ${plural(snapshot.items.length, 'video')}. Duplicate entries are kept.`));
     const field = (id, text, values) => {
       const label = element('label', text), select = element('select'); label.htmlFor = id; select.id = id;
       for (const [value, title] of values) { const option = element('option', title); option.value = value; select.append(option); }
@@ -937,7 +943,7 @@
       // When this page can't update in place (Shorts grids), one notice offers both the destination and a refresh.
       const updated = !affectsCurrent || await syncView(job, destination ? () => savedNotice(job, `${doneText} Refresh to see this playlist’s changes.`, { text: 'Refresh', action: () => location.reload() }) : null);
       if (result.stopped) {
-        if (updated) notice(`Stopped. ${job.removed?.length || job.reordered?.length || job.copied?.length || 0} changes verified.`, 'Review', recoveryDialog, true);
+        if (updated) notice(`Stopped. ${plural(job.removed?.length || job.reordered?.length || job.copied?.length || 0, 'change')} verified.`, 'Review', recoveryDialog, true);
       } else if (job?.phase === 'ready_to_remove') moveReview(job, savedFromCopy);
       else if (updated && destination) savedNotice(job, doneText);
       else if (updated) announce(type === 'REMOVE' ? 'Videos deleted from playlist.' : type === 'FINISH_MOVE' ? 'Videos moved.' : ['REORDER', 'SORT'].includes(type) ? 'Playlist order updated.' : 'Videos saved.');
@@ -1005,7 +1011,7 @@
   function moveReview(job, saved = false) {
     const count = job.items.length, noun = count === 1 ? 'video' : 'videos', source = job.sourceBefore?.title || 'this playlist';
     const body = compact(saved ? `Saved to ${job.targetBefore?.title || 'playlist'}` : 'Finish moving?');
-    body.append(element('p', saved ? `Also remove ${count === 1 ? 'this video' : `these ${count} videos`} from ${source}?` : `${count} destination copies are verified. Remove the originals from ${source}?`));
+    body.append(element('p', saved ? `Also remove ${count === 1 ? 'this video' : `these ${count} videos`} from ${source}?` : `${count === 1 ? 'The destination copy is' : `${count} destination copies are`} verified. Remove the ${count === 1 ? 'original' : 'originals'} from ${source}?`));
     listVideos(body, job.items);
     const foot = compactActions(body, saved ? `Remove from ${source}` : 'Remove originals', () => { panelDismiss = null; return operation('FINISH_MOVE', { jobId: job.id }); }, true);
     const capturedScope = scope, kept = saved ? `Saved to ${job.targetBefore?.title || 'playlist'}. ${count} ${noun} kept here.` : 'Copies saved. Originals kept.';
@@ -1030,7 +1036,7 @@
     body.append(element('p', 'Your saved videos and playlist backups stay available when you close or reload YouTube.', 'note'));
     const render = (job, current = false) => {
       const card = element('div', '', 'saved'), items = job.items || [], actions = element('div', '', 'saved-actions');
-      card.append(element('strong', `${job.kind === 'move' ? 'Move' : job.kind === 'remove' ? 'Removal' : job.kind === 'sort' ? 'Sort' : job.kind === 'reorder' ? 'Reorder' : 'Copy'} · ${items.length} videos`));
+      card.append(element('strong', `${job.kind === 'move' ? 'Move' : job.kind === 'remove' ? 'Removal' : job.kind === 'sort' ? 'Sort' : job.kind === 'reorder' ? 'Reorder' : 'Copy'} · ${plural(items.length, 'video')}`));
       card.append(element('small', `Started ${new Date(job.createdAt || job.savedAt || Date.now()).toLocaleString()}`));
       if (job.targetId) card.append(element('small', `Destination: ${job.targetBefore?.title || job.targetId}`));
       card.append(element('small', current ? job.phase === 'ready_to_remove' ? 'Copies verified. Originals kept.' : status.busy ? 'A step is running.' : 'Stopped before completion. Review the saved videos.' : `Saved ${new Date(job.createdAt || job.savedAt || Date.now()).toLocaleString()}`));
@@ -1117,9 +1123,12 @@
       const next = event.key === 'Home' ? 0 : event.key === 'End' ? nodes.length - 1 : (at + (event.key === 'ArrowUp' ? -1 : 1) + nodes.length) % nodes.length;
       nodes[next]?.focus(); return;
     }
-    if (!enabled || working || event.composedPath().some(node => node instanceof Element && (node.matches('input,textarea,select') || /** @type {HTMLElement} */ (node).isContentEditable))) return;
+    // Typing fields keep their own shortcuts. A row's own checkbox is not one of them.
+    if (!enabled || working || event.composedPath().some(node => node instanceof Element && (node.matches('input:not(.yt-multiselect-checkbox),textarea,select') || /** @type {HTMLElement} */ (node).isContentEditable))) return;
     if (event.key === 'Escape') { showMenu(false); return; }
     if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+    // Text highlighted on the page is the user's to copy; the browser handles it.
+    if (event.key.toLowerCase() === 'c' && !event.shiftKey && String(getSelection() || '').trim()) return;
     const key = event.key.toLowerCase(), handler = key === 'c' && event.shiftKey && selected.size ? () => queueSelection('copy') : key === 'c' && selected.size ? () => copyLinks() : key === 'x' && exactSelection() && snapshot.editable ? cutDialog : key === 'v' && playlistId() ? pasteDialog : key === 'a' ? selectAll : null;
     if (handler) { event.preventDefault(); Promise.resolve().then(handler).catch(report); }
   });
