@@ -54,6 +54,8 @@ function virtualTimers() {
     now: () => now
   };
 }
+const addOne = { type: 'edit', playlistId: 'PLtest', expectedFingerprint: FINGERPRINT, action: { action: 'ACTION_ADD_VIDEO', addedVideoId: VIDEO } };
+const hang = call => new Promise((_, reject) => call.options.signal.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError'))));
 const rateLimited = retryAfter => () => ({ ok: false, status: 429, headers: { get: name => name === 'Retry-After' ? retryAfter : null } });
 
 function page(responses, configOverrides = {}, timers = { setTimeout, clearTimeout }) {
@@ -152,12 +154,57 @@ test('read marks unsupported rows and overlapping occurrence IDs incomplete', as
   assert.equal(result.items.length, 2);
 });
 
-test('read preserves partial results on failed pagination', async () => {
-  const { run } = page([initial([row('one'), continuation('next')]), new Error('network')]);
+test('read preserves partial results when a page keeps failing', async () => {
+  const { run, calls } = page([initial([row('one'), continuation('next')]), new Error('network'), new Error('network'), new Error('network'), nextPage([row('two')])], {}, virtualTimers());
   const result = await run({ type: 'read', playlistId: 'PLtest' });
   assert.equal(result.complete, false);
   assert.equal(result.items.length, 1);
-  assert.ok(result.warnings.length);
+  assert.match(result.warnings[0], /Could not read YouTube/);
+  // The first try plus two retries in place, then the read gives up on this page.
+  assert.deepEqual(calls.map(call => call.body.continuation ?? call.body.browseId), ['VLPLtest', 'next', 'next', 'next']);
+});
+
+const nextPage = rows => ({ onResponseReceivedActions: [{ appendContinuationItemsAction: { targetId: 'playlist-video-list', continuationItems: rows } }] });
+for (const [name, failure] of [
+  ['a network error', new Error('network')],
+  ['HTTP 503', () => ({ ok: false, status: 503 })],
+  ['an unreadable body', () => ({ ok: true, status: 200, json: async () => { throw new Error('truncated'); } })]
+]) test(`a continuation page that fails once with ${name} is retried in place and the read completes`, async () => {
+  const clock = virtualTimers();
+  const { run, calls } = page([initial([row('one'), continuation('two')]), nextPage([row('two'), continuation('three')]), failure, nextPage([row('three')])], {}, clock);
+  const result = await run({ type: 'read', playlistId: 'PLtest' });
+  assert.equal(result.complete, true);
+  assert.deepEqual(Array.from(result.items, item => item.setVideoId), ['one', 'two', 'three']);
+  assert.deepEqual(result.warnings.length, 0);
+  // Only the failed page is requested again; the pages already read are kept.
+  assert.deepEqual(calls.map(call => call.body.continuation ?? call.body.browseId), ['VLPLtest', 'two', 'three', 'three']);
+  assert.equal(result.pages, 3);
+  assert.equal(clock.now(), 400);
+});
+
+test('page retries stop for a changed account, a rejection, a rate limit that persists and a timeout', async () => {
+  const first = () => initial([row('one'), continuation('next')]);
+  const switched = page([first(), (_call, config) => { config.DATASYNC_ID = 'changed-account'; throw new Error('network'); }, nextPage([row('two')])], {}, virtualTimers());
+  const afterSwitch = await switched.run({ type: 'read', playlistId: 'PLtest' });
+  assert.equal(afterSwitch.complete, false);
+  assert.match(afterSwitch.warnings[0], /account changed/);
+  assert.equal(switched.calls.length, 2);
+  for (const failure of [{ error: { code: 403 } }, () => ({ ok: false, status: 403 }), hang]) {
+    const { run, calls } = page([first(), failure, nextPage([row('two')])], {}, virtualTimers());
+    assert.equal((await run({ type: 'read', playlistId: 'PLtest' })).complete, false);
+    assert.equal(calls.length, 2);
+  }
+  const limited = page([first(), rateLimited('1'), rateLimited('1'), rateLimited('1'), rateLimited('1'), nextPage([row('two')])], {}, virtualTimers());
+  assert.equal((await limited.run({ type: 'read', playlistId: 'PLtest' })).complete, false);
+  assert.equal(limited.calls.length, 5);
+});
+
+test('a failed edit is never sent again, whatever the failure', async () => {
+  for (const failure of [new Error('network'), () => ({ ok: false, status: 503 }), () => ({ ok: true, status: 200, json: async () => { throw new Error('truncated'); } })]) {
+    const { run, calls } = page([failure, { status: 'STATUS_SUCCEEDED' }], {}, virtualTimers());
+    await assert.rejects(run(addOne), /unknown|Refresh before retrying|refresh before retrying/);
+    assert.equal(calls.length, 1);
+  }
 });
 
 test('rejects a mismatched playlist', async () => {
@@ -203,9 +250,6 @@ test('HTTP 200 error, unknown and unreadable mutation responses fail closed', as
     } }), /rejected|unknown|unreadable/);
   }
 });
-
-const addOne = { type: 'edit', playlistId: 'PLtest', expectedFingerprint: FINGERPRINT, action: { action: 'ACTION_ADD_VIDEO', addedVideoId: VIDEO } };
-const hang = call => new Promise((_, reject) => call.options.signal.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError'))));
 
 test('the 25 s limit applies to each attempt, so waiting out a rate limit does not abort the retry', async () => {
   const clock = virtualTimers();
@@ -556,6 +600,15 @@ const shortsGrid = (tiles, tail = [continuation('end')]) => ({
   contents: { twoColumnBrowseResultsRenderer: { tabs: [{ tabRenderer: { selected: true, content: { sectionListRenderer: {
     contents: [{ itemSectionRenderer: { contents: [{ richGridRenderer: { contents: tiles, style: 'RICH_GRID_STYLE_SHORTS_GRID_SLIM' } }] } }, ...tail]
   } } } }] } }
+});
+
+test('a Shorts grid page that fails once is retried in place', async () => {
+  const appended = { onResponseReceivedActions: [{ appendContinuationItemsAction: { continuationItems: [shortTile('c', VIDEO), continuation('end')] } }] };
+  const { run, calls } = page([shortsGrid([shortTile('a'), shortTile('b', OTHER)], [continuation('more')]), new Error('network'), appended, {}], {}, virtualTimers());
+  const result = await run({ type: 'read', playlistId: 'PLtest' });
+  assert.equal(result.complete, true);
+  assert.equal(result.items.length, 3);
+  assert.deepEqual(calls.map(call => call.body.continuation ?? call.body.browseId), ['VLPLtest', 'more', 'more', 'end']);
 });
 
 test('all-Shorts playlists read from the Shorts grid with exact occurrence IDs', async () => {

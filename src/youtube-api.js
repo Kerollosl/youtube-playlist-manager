@@ -127,15 +127,19 @@ export async function youtubeCommand(command) {
         // A retry is a new request: the same account must still be signed in.
         beforeRetry: () => { try { assertSession(); } catch (error) { sessionError = error; throw error; } }
       });
-    } catch {
+    } catch (/** @type {any} */ error) {
       if (sessionError) throw sessionError;
-      throw new Error(mutation ? 'YouTube request interrupted; outcome is unknown. Refresh before retrying.'
-        : 'Could not read YouTube. Check your connection and try again.');
+      // A read that failed fast may be tried again; one that timed out already used its limit.
+      throw Object.assign(new Error(mutation ? 'YouTube request interrupted; outcome is unknown. Refresh before retrying.'
+        : 'Could not read YouTube. Check your connection and try again.'), { transient: !mutation && error?.name !== 'AbortError' });
     }
-    if (!response.ok) throw new Error(`YouTube request failed (HTTP ${response.status}).${mutation ? ' Refresh before retrying.' : ''}`);
+    if (!response.ok) {
+      throw Object.assign(new Error(`YouTube request failed (HTTP ${response.status}).${mutation ? ' Refresh before retrying.' : ''}`),
+        { transient: !mutation && response.status >= 500 });
+    }
     let data;
     try { data = await response.json(); } catch {
-      throw new Error('YouTube returned an unreadable response; refresh before retrying.');
+      throw Object.assign(new Error('YouTube returned an unreadable response; refresh before retrying.'), { transient: !mutation });
     }
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('YouTube returned an unexpected response.');
     if (data.error || (data.status && data.status !== 'STATUS_SUCCEEDED')) {
@@ -145,6 +149,18 @@ export async function youtubeCommand(command) {
       throw new Error('YouTube reported a playlist error. Refresh before retrying.');
     }
     return data;
+  }
+  // Continuation pages are read-only. A transient failure (network error, HTTP
+  // 5xx, unreadable body) is tried again in place, twice at most, instead of
+  // discarding every page already read. Each try rechecks the session first;
+  // account changes, rejections, rate limits and timeouts are never retried here.
+  async function requestPage(token) {
+    for (let attempt = 0; ; attempt++) {
+      try { return await request('browse', { continuation: token }); } catch (/** @type {any} */ error) {
+        if (!error.transient || attempt >= 2) throw error;
+        await new Promise(resolve => setTimeout(resolve, 400 * 3 ** attempt));
+      }
+    }
   }
 
   if (command.type === 'account') {
@@ -217,7 +233,7 @@ export async function youtubeCommand(command) {
       if (!token || seenTokens.has(token)) break;
       if (pages >= (command.maxPages || 40)) { truncated = true; break; }
       seenTokens.add(token);
-      data = await request('browse', { continuation: token });
+      data = await requestPage(token);
       pages++;
     }
     assertSession();
@@ -384,7 +400,7 @@ export async function youtubeCommand(command) {
       if (seenTokens.has(token) || pages >= 200) { warnings.push('Playlist pagination did not finish safely.'); recognized = false; break; }
       seenTokens.add(token);
       let next;
-      try { next = await request('browse', { continuation: token }); } catch (/** @type {any} */ error) {
+      try { next = await requestPage(token); } catch (/** @type {any} */ error) {
         warnings.push(error.message); recognized = false; break;
       }
       const batches = [next.onResponseReceivedActions, next.onResponseReceivedEndpoints, next.onResponseReceivedCommands]
@@ -563,7 +579,7 @@ export async function youtubeCommand(command) {
     }
     seenTokens.add(token);
     let next;
-    try { next = await request('browse', { continuation: token }); } catch (/** @type {any} */ error) {
+    try { next = await requestPage(token); } catch (/** @type {any} */ error) {
       warnings.push(error.message);
       recognized = false;
       break;

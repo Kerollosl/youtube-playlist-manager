@@ -29,7 +29,7 @@ function page(responses) {
     SESSION_INDEX: 0, DATASYNC_ID: 'acct', LOGGED_IN: true };
   const sandbox = { location: { origin: 'https://www.youtube.com' }, window: { ytcfg: { get: k => config[k] } },
     document: { cookie: 'SAPISID=secret' }, crypto: webcrypto, TextEncoder, URL, AbortController, setTimeout, clearTimeout,
-    fetch: async (url, options) => { calls.push(JSON.parse(options.body)); const next = responses.shift(); return { ok: true, status: 200, json: async () => next }; } };
+    fetch: async (url, options) => { calls.push(JSON.parse(options.body)); const next = responses.shift(); if (next instanceof Error) throw next; return { ok: true, status: 200, json: async () => next }; } };
   vm.createContext(sandbox);
   vm.runInContext(INNERTUBE, sandbox);
   return { run: vm.runInContext(`(${youtubeCommand.toString()})`, sandbox), calls };
@@ -44,6 +44,13 @@ test('library command follows continuations, merges both renderer styles, drops 
   assert.equal(result.truncated, false);
   assert.deepEqual(Object.keys(result).sort(), ['fingerprint', 'ok', 'playlists', 'truncated']);
   assert.ok(!JSON.stringify(result).includes('secret'));
+});
+
+test('library command retries a failed continuation page in place', async () => {
+  const { run, calls } = page([firstPage, new Error('network'), secondPage, thirdPage]);
+  const result = await run({ type: 'library' });
+  assert.deepEqual(calls.map(c => c.browseId ?? c.continuation), ['FEplaylist_aggregation', 'page2', 'page2', 'page3']);
+  assert.equal(result.playlists.length, 5);
 });
 
 test('library command stops on a repeated continuation token and rejects extra fields', async () => {
