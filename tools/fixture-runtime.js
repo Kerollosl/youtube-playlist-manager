@@ -36,6 +36,7 @@ window.chrome = {
         fixtureStorage.queue = { id: crypto.randomUUID(), kind: message.kind, sourceId: 'WL', items: message.items || fixtureItems.filter(item => message.keys.includes(item.setVideoId)), savedAt: Date.now() };
         return { ok: true, queue: structuredClone(fixtureStorage.queue) };
       }
+      if (message.type === 'CLEAR_HISTORY') { const cleared = fixtureStorage.history.length; fixtureStorage.history = []; window.fixtureCleared = (window.fixtureCleared || 0) + 1; return { ok: true, cleared }; }
       if (message.type === 'DISMISS') { window.fixtureDismissed = (window.fixtureDismissed || 0) + 1; setActiveJob(null); return { ok: true }; }
       if (message.type === 'FINISH_MOVE') {
         const job = fixtureStorage.activeJob;

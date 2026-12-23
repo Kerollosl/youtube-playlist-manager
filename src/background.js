@@ -2,7 +2,7 @@ import { sendToNotebookLM } from './notebooklm.js';
 import { runWatchLaterSync, watchLaterStatus } from './watch-later-worker.js';
 import { youtubeCommand } from './youtube-api.js';
 import { youtubeRefresh } from './youtube-view.js';
-import { saveJob, archiveJob, hydrateJobs } from './job-store.js';
+import { saveJob, archiveJob, hydrateJobs, clearHistory, STORAGE_FULL } from './job-store.js';
 import { measure, newTimings } from './timings.js';
 import { assertAccount, exactItems, copyItems, addedCounts, removeItems, assertCopied, counts, reorderPlan, sortPlan, reorderItems } from './operations.js';
 
@@ -144,6 +144,12 @@ async function run(message) {
       if (activeJob) { activeJob.phase = 'stopped'; await archive(activeJob); }
       return {};
     } finally { busy = false; }
+  }
+  if (message.type === 'CLEAR_HISTORY') {
+    // Holds the operation lock: a job that starts meanwhile could otherwise lose its new backups.
+    if (busy) throw new Error('Wait for the current step to finish.');
+    busy = true;
+    try { return await clearHistory(chrome.storage.local); } finally { busy = false; }
   }
   if (busy) throw new Error('An operation is already running.');
   busy = true;
@@ -340,8 +346,10 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     return true;
   }
   // Sender identity determines the tab; webpage data cannot redirect an operation.
-  const allowed = ['STOP', 'PERFORMANCE', 'SYNC_VIEW', 'READ', 'PLAYLISTS', 'PEEK', 'PLAYLIST_PEEK', 'STATUS', 'QUEUE', 'QUEUE_LINKS', 'DISMISS', 'FINISH_MOVE', 'CHECK_OPERATION', 'PASTE', 'TRANSFER', 'REMOVE', 'SORT', 'REORDER'];
+  const allowed = ['STOP', 'PERFORMANCE', 'SYNC_VIEW', 'READ', 'PLAYLISTS', 'PEEK', 'PLAYLIST_PEEK', 'STATUS', 'QUEUE', 'QUEUE_LINKS', 'DISMISS', 'CLEAR_HISTORY', 'FINISH_MOVE', 'CHECK_OPERATION', 'PASTE', 'TRANSFER', 'REMOVE', 'SORT', 'REORDER'];
   if (!message || !allowed.includes(message.type)) { respond({ ok: false, error: 'Unsupported action.' }); return; }
-  run({ ...message, tabId: sender.tab.id }).then(result => respond({ ...result, ok: true })).catch(error => respond({ ok: false, error: error.message, jobId: error.jobId }));
+  // Chrome reports a full extension store as a quota error; say what to do about it.
+  const explain = error => /quota[^.]*exceeded|QUOTA_BYTES/i.test(error.message || '') ? STORAGE_FULL : error.message;
+  run({ ...message, tabId: sender.tab.id }).then(result => respond({ ...result, ok: true })).catch(error => respond({ ok: false, error: explain(error), jobId: error.jobId }));
   return true;
 });

@@ -121,7 +121,7 @@
   function messageDialog(title, text) { const body = dialog(title); body.append(element('p', text, 'error-copy')); if (/saved operation before starting another/i.test(text)) body.append(button('Review saved operation', recoveryDialog)); else if (playlistId()) body.append(button('Check playlist reader', readerDialog)); footer(body); }
   function announce(text) { const full = String(text || ''); notice(full.length > 140 ? `${full.slice(0, 110).trim()}…` : full, full.length > 140 ? 'Details' : null, () => messageDialog('Operation details', full)); }
   function refreshNotice(text) { notice(text, 'Refresh', () => location.reload(), true); }
-  function report(error) { closePanel(); if (/saved operation before starting another/i.test(error?.message || '')) { notice('A stopped operation needs review.', 'Review', recoveryDialog, true, 'error'); return; } if (error?.refreshPage) { refreshNotice(error.message); return; } const full = error?.message || String(error); notice('Couldn’t complete this step.', 'Details', () => messageDialog('Couldn’t complete this step', full), true, 'error'); }
+  function report(error) { closePanel(); if (/saved operation before starting another/i.test(error?.message || '')) { notice('A stopped operation needs review.', 'Review', recoveryDialog, true, 'error'); return; } if (/^Storage is full/.test(error?.message || '')) { notice('Storage is full.', 'Review history', recoveryDialog, true, 'error'); return; } if (error?.refreshPage) { refreshNotice(error.message); return; } const full = error?.message || String(error); notice('Couldn’t complete this step.', 'Details', () => messageDialog('Couldn’t complete this step', full), true, 'error'); }
   async function send(type, values = {}) {
     const disconnected = () => Object.assign(new Error('Extension updated. Refresh YouTube to reconnect.'), { refreshPage: true });
     if (typeof chrome === 'undefined' || typeof chrome.runtime?.sendMessage !== 'function') throw disconnected();
@@ -774,7 +774,10 @@
   }
   function closeDialog() { if (backdrop.hidden) return; backdrop.hidden = true; backdrop.replaceChildren(); headerConfigButton?.setAttribute('aria-expanded', 'false'); dialogFocus?.focus?.(); }
   function dialog(title) {
-    dialogFocus = root.activeElement || document.activeElement; if (menu.contains(dialogFocus)) dialogFocus = root.querySelector('[data-action="menu"]'); headerConfigButton?.setAttribute('aria-expanded', 'false'); showMenu(false); backdrop.replaceChildren(); backdrop.hidden = false;
+    // A dialog opened from another dialog keeps the first opener, so closing returns focus there.
+    const opener = root.activeElement || document.activeElement;
+    if (!backdrop.contains(opener)) dialogFocus = menu.contains(opener) ? root.querySelector('[data-action="menu"]') : opener;
+    headerConfigButton?.setAttribute('aria-expanded', 'false'); showMenu(false); backdrop.replaceChildren(); backdrop.hidden = false;
     const body = element('section', '', 'dialog'); body.setAttribute('role', 'dialog'); body.setAttribute('aria-modal', 'true'); body.setAttribute('aria-label', title); body.tabIndex = -1; const header = element('div', '', 'dialog-header'), close = button('', closeDialog, 'icon'); close.innerHTML = svg('close'); close.setAttribute('aria-label', 'Close dialog'); header.append(element('h2', title), close); body.append(header); backdrop.append(body); body.focus(); return body;
   }
   function footer(body, text, handler, danger = false) {
@@ -1056,7 +1059,13 @@
     if (status.queue) render(status.queue);
     for (const job of status.history || []) render(job);
     if (!status.activeJob && !status.queue && !status.history?.length) body.append(element('p', 'No saved operations yet.'));
-    footer(body);
+    const foot = footer(body), past = status.history?.length || 0;
+    // Backups are the only copy of what an operation changed, so deleting them asks first.
+    if (past) foot.prepend(button('Clear history', () => {
+      const confirm = dialog('Clear history?');
+      confirm.append(element('p', `${past} past ${past === 1 ? 'operation and its backup' : 'operations and their backups'} will be deleted from this browser. Playlists are not changed.`));
+      footer(confirm, 'Clear', async () => { await send('CLEAR_HISTORY'); await recoveryDialog(); }, true);
+    }));
   }
 
   const actions = { stop: stopOperation, close: () => toggle(false), all: () => /** @type {Element} */ (root.querySelector('[data-action=all]')).getAttribute('aria-checked') === 'true' ? deselect() : selectAll(), save: saveDialog, clear: deselect, links: () => copyLinks(), menu: () => showMenu(menu.hidden) };

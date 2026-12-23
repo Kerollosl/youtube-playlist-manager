@@ -36,14 +36,53 @@ export async function saveJob(storage, job) {
   await storage.set({ ...writes, activeJob: record });
   job.payloadRefs = refs;
 }
+export const HISTORY_LIMIT = 10;
+// chrome.storage.local holds 10 MB in all. Archived backups may use this much of
+// it, so the next operation on a full 5,000-video playlist and a saved selection
+// still fit. One whole-playlist sort of that size is about 3 MB.
+export const HISTORY_BYTES = 4 * 1024 * 1024;
+export const STORAGE_FULL = 'Storage is full. Clear the operation history, then try again.';
+const encoder = new TextEncoder();
+const size = value => encoder.encode(JSON.stringify(value)).length;
+// Bytes one record and its backups occupy, counted the way chrome.storage does.
+async function recordBytes(storage, record, writes) {
+  const keys = Object.values(record.payloadRefs || {}), saved = keys.filter(key => !Object.hasOwn(writes, key));
+  let total = size(record) + keys.filter(key => Object.hasOwn(writes, key)).reduce((sum, key) => sum + key.length + size(writes[key]), 0);
+  if (!saved.length) return total;
+  if (storage.getBytesInUse) return total + await storage.getBytesInUse(saved);
+  const values = await storage.get(saved);
+  return total + saved.reduce((sum, key) => sum + key.length + size(values[key] ?? null), 0);
+}
 export async function archiveJob(storage, job, clearCut) {
   const { history = [], queue } = await storage.get(['history', 'queue']);
   const { record, writes, refs } = packJob(job);
-  const next = [record, ...history].slice(0, 10);
+  let next = [record, ...history].slice(0, HISTORY_LIMIT);
+  // Keep the newest records that fit the byte budget; the operation being archived
+  // always stays. Without sizes the count limit alone applies: measuring must
+  // never stop a finished operation from being recorded.
+  try {
+    const sizes = await Promise.all(next.map(entry => recordBytes(storage, entry, writes)));
+    let total = sizes[0], kept = 1;
+    while (kept < next.length && total + sizes[kept] <= HISTORY_BYTES) total += sizes[kept++];
+    next = next.slice(0, kept);
+  } catch {}
   await storage.set({ ...writes, history: next, historyCount: next.length, activeJob: null, ...(clearCut ? { queue: null } : {}) });
   job.payloadRefs = refs;
   const retained = new Set([...next, ...(!clearCut && queue ? [queue] : [])].flatMap(entry => Object.values(entry.payloadRefs || {})));
   const expired = [...new Set(history.flatMap(entry => Object.values(entry.payloadRefs || {})))].filter(key => !retained.has(key));
   // Cleanup is after the durable commit. A cleanup failure cannot undo success.
   if (expired.length && storage.remove) { try { await storage.remove(expired); } catch {} }
+}
+// Deletes every archived operation and its backups. The active operation and the
+// saved selection keep theirs. Backups that no record refers to are swept as well.
+// The caller holds the operation lock, so no job can start while this runs.
+export async function clearHistory(storage) {
+  const { history = [], activeJob, queue } = await storage.get(['history', 'activeJob', 'queue']);
+  const retained = new Set([activeJob, queue].flatMap(entry => Object.values(entry?.payloadRefs || {})));
+  await storage.set({ history: [], historyCount: 0 });
+  let keys = history.flatMap(entry => Object.values(entry.payloadRefs || {}));
+  try { keys = keys.concat(storage.getKeys ? await storage.getKeys() : Object.keys(await storage.get(null))); } catch {}
+  const expired = [...new Set(keys)].filter(key => key.startsWith('job-payload:') && !retained.has(key));
+  if (expired.length && storage.remove) await storage.remove(expired);
+  return { cleared: history.length };
 }

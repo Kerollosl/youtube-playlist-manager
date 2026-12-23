@@ -290,6 +290,47 @@ class BrowserFixture(unittest.TestCase):
         expect(page.locator('.toast')).to_contain_text('Moved to Research notes')
         self.assertIsNone(page.evaluate('window.fixtureDismissed ?? null'))
         self.assertIsNone(page.evaluate('fixtureStorage.activeJob'))
+    def test_full_storage_leads_to_history_that_can_be_cleared_after_confirming(self):
+        page = self.open_page()
+        page.evaluate('''() => {
+            const past = id => ({id, kind: 'remove', phase: 'completed', sourceId: 'WL', createdAt: Date.now(), items: [fixtureItems[0]], sourceBefore: {playlistId: 'WL', title: 'Watch later', items: fixtureItems}});
+            fixtureStorage.history = [past('past-1'), past('past-2')];
+            const original = chrome.runtime.sendMessage;
+            chrome.runtime.sendMessage = message => message.type === 'SORT'
+                ? Promise.resolve({ok: false, error: 'Storage is full. Clear the operation history, then try again.'}) : original(message);
+        }''')
+        page.locator('.yt-multiselect-checkbox').first.press('Space')
+        page.locator('[data-action=menu]').click()
+        page.get_by_role('menuitem', name='Sort selected videos', exact=False).click()
+        page.get_by_role('button', name='Sort', exact=True).click()
+        expect(page.locator('.toast')).to_contain_text('Storage is full.')
+        review = page.get_by_role('button', name='Review history', exact=True)
+        review.focus()
+        page.keyboard.press('Enter')
+        dialog = page.get_by_role('dialog')
+        expect(dialog.locator('.saved')).to_have_count(2)
+        # Cancelling the confirmation deletes nothing.
+        dialog.get_by_role('button', name='Clear history', exact=True).click()
+        expect(dialog).to_contain_text('2 past operations and their backups will be deleted from this browser. Playlists are not changed.')
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+        expect(dialog).to_be_hidden()
+        self.assertEqual(page.evaluate('fixtureStorage.history.length'), 2)
+        self.assertEqual(page.evaluate('document.querySelector("#yt-multiselect-tools").shadowRoot.activeElement.textContent'), 'Review history')
+        # Keyboard only: open, confirm, and land back on the control that opened the dialog.
+        page.keyboard.press('Enter')
+        page.get_by_role('button', name='Clear history', exact=True).focus()
+        page.keyboard.press('Enter')
+        expect(dialog).to_have_attribute('aria-label', 'Clear history?')
+        page.get_by_role('button', name='Clear', exact=True).focus()
+        page.keyboard.press('Enter')
+        expect(dialog).to_contain_text('No saved operations yet.')
+        self.assertEqual(page.evaluate('[fixtureStorage.history.length, window.fixtureCleared]'), [0, 1])
+        self.assertEqual(dialog.get_by_role('button', name='Clear history', exact=True).count(), 0)
+        page.keyboard.press('Escape')
+        expect(dialog).to_be_hidden()
+        self.assertEqual(page.evaluate('document.querySelector("#yt-multiselect-tools").shadowRoot.activeElement.textContent'), 'Review history')
+        # The failed sort left the selection in place for a retry.
+        self.assertEqual(page.locator('.yt-multiselect-checkbox:checked').count(), 1)
     def test_watch_later_header_has_quick_sync_and_an_in_page_panel(self):
         page = self.open_page()
         page.locator('#yt-multiselect-toggle').click()  # Both actions work with selection off.

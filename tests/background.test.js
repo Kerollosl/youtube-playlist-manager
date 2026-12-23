@@ -24,7 +24,8 @@ globalThis.chrome = {
   tabs: { get: async id => ({ id, url: 'https://www.youtube.com/playlist?list=WL' }) },
   storage: { local: {
     get: async keys => Object.fromEntries((typeof keys === 'string' ? [keys] : keys).map(key => [key, clone(data[key])])),
-    set: async update => { data = { ...data, ...clone(update) }; }
+    set: async update => { data = { ...data, ...clone(update) }; },
+    remove: async keys => { for (const key of keys) delete data[key]; }
   } },
   scripting: { executeScript: async ({ args: [command] }) => {
     if (command.type === 'read') { reads.push(clone(command)); return [{ result: readResult?.(command) ?? { ok: true, ...clone(playlists[command.playlistId]), fingerprint: fingerprints } }]; }
@@ -603,4 +604,48 @@ test('view reconciliation checks the saved account and uses a fresh read without
     assert.equal(synced.updated, true); assert.equal(synced.snapshot.items.length, 1);
     assert.equal(injected, 1); assert.equal(edits.length, 0);
   } finally { chrome.scripting.executeScript = original; }
+});
+
+test('clearing history deletes archived backups, keeps the saved selection, and never runs beside an operation', async () => {
+  reset();
+  const removed = await send({ type: 'REMOVE', playlistId: 'WL', keys: ['one'], expectedFingerprint: fingerprints });
+  assert.equal(removed.ok, true, removed.error);
+  playlists.WL.items = [clone(item)];
+  await send({ type: 'QUEUE', kind: 'copy', playlistId: 'WL', keys: ['one'], expectedFingerprint: fingerprints });
+  const backups = Object.values(data.history[0].payloadRefs);
+  assert.ok(backups.length && backups.every(key => data[key]));
+  const editsBefore = edits.length;
+  // A running operation holds the lock, so its new backups cannot be swept.
+  let release;
+  const original = chrome.scripting.executeScript;
+  chrome.scripting.executeScript = async input => { await new Promise(resolve => { release = resolve; }); return original(input); };
+  const reading = send({ type: 'SORT', playlistId: 'WL', keys: ['one'], expectedFingerprint: fingerprints, sortBy: 'title', descending: false });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  const refused = await send({ type: 'CLEAR_HISTORY' });
+  chrome.scripting.executeScript = original; release();
+  assert.equal((await reading).ok, true);
+  assert.equal(refused.ok, false);
+  assert.match(refused.error, /Wait for the current step/);
+  assert.equal(data.history.length, 2);
+  const cleared = await send({ type: 'CLEAR_HISTORY' });
+  assert.equal(cleared.ok, true, cleared.error);
+  assert.equal(cleared.cleared, 2);
+  assert.deepEqual(data.history, []); assert.equal(data.historyCount, 0);
+  assert.ok(backups.every(key => !(key in data)));
+  assert.deepEqual(Object.keys(data).filter(key => key.startsWith('job-payload:')), []);
+  assert.equal(data.queue.items[0].setVideoId, 'one');
+  assert.equal(edits.length, editsBefore);
+  assert.equal((await send({ type: 'STATUS' })).historyCount, 0);
+});
+test('a full extension store stops the operation before any edit and says how to recover', async () => {
+  reset();
+  const original = chrome.storage.local.set;
+  chrome.storage.local.set = async update => { if (update.activeJob) throw new Error('QUOTA_BYTES quota exceeded'); return original(update); };
+  try {
+    const result = await send({ type: 'REMOVE', playlistId: 'WL', keys: ['one'], expectedFingerprint: fingerprints });
+    assert.equal(result.ok, false);
+    assert.equal(result.error, 'Storage is full. Clear the operation history, then try again.');
+    assert.equal(edits.length, 0);
+    assert.equal(playlists.WL.items.length, 1);
+  } finally { chrome.storage.local.set = original; }
 });

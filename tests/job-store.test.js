@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { saveJob, hydrateJobs, archiveJob } from '../src/job-store.js';
+import * as store from '../src/job-store.js';
+const { saveJob, hydrateJobs, archiveJob } = store;
 const clone = value => structuredClone(value);
 function memory() {
   const data = {}, writes = [], removed = [];
   return { data, writes, removed,
-    get: async keys => Object.fromEntries((Array.isArray(keys) ? keys : [keys]).map(key => [key, clone(data[key])])),
+    get: async keys => keys === null ? clone(data) : Object.fromEntries((Array.isArray(keys) ? keys : [keys]).map(key => [key, clone(data[key])])),
     set: async update => { writes.push(clone(update)); Object.assign(data, clone(update)); },
     remove: async keys => { removed.push(...keys); keys.forEach(key => delete data[key]); }
   };
@@ -61,4 +62,77 @@ test('cleanup failure leaves the committed backup and history recoverable', asyn
   const storage = memory(); storage.remove = async () => { throw new Error('Cleanup unavailable'); };
   for (let i = 0; i < 11; i++) await archiveJob(storage, job(`job-${i}`), false);
   assert.equal((await hydrateJobs(storage, storage.data.history)).length, 10);
+});
+
+// chrome.storage.local accounting: each key's length plus the JSON length of its value, 10 MB in all.
+const QUOTA = 10485760;
+const stored = data => Object.entries(data).reduce((sum, [key, value]) => sum + key.length + Buffer.byteLength(JSON.stringify(value)), 0);
+function quotaStorage({ bytesInUse = true } = {}) {
+  const storage = memory(), set = storage.set;
+  storage.set = async update => { if (stored({ ...storage.data, ...update }) > QUOTA) throw new Error('QUOTA_BYTES quota exceeded'); return set(update); };
+  if (bytesInUse) storage.getBytesInUse = async keys => stored(Object.fromEntries(keys.filter(key => key in storage.data).map(key => [key, storage.data[key]])));
+  storage.used = () => stored(storage.data);
+  return storage;
+}
+// Sorting a whole playlist stores it twice (the backup and the sorted entries), about 3 MB for 5,000 videos.
+function sortJob(id, size = 5000) {
+  const items = Array.from({ length: size }, (_, i) => ({ key: `PLxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx:56B44F6D1055${String(i).padStart(4, '0')}`, setVideoId: `56B44F6D1055${String(i).padStart(4, '0')}`, videoId: 'abcdefghijk',
+    title: `An ordinary video title of a realistic length, part ${i}`, channel: 'Some Channel Name', duration: '12:34', durationSeconds: 754, index: i, displayIndex: String(i + 1), playable: true }));
+  return { id, kind: 'sort', sourceId: 'WL', fingerprint: 'f'.repeat(64), items, sourceBefore: { playlistId: 'WL', title: 'Watch later', complete: true, items }, desiredIds: items.map(item => item.setVideoId), copied: [], removed: [], phase: 'sorting' };
+}
+async function finish(storage, operation) { await saveJob(storage, operation); operation.phase = 'completed'; await archiveJob(storage, operation, false); }
+const payloadKeys = storage => Object.keys(storage.data).filter(key => key.startsWith('job-payload:'));
+
+for (const bytesInUse of [true, false]) test(`repeated whole-playlist sorts of 5,000 videos never fill storage (getBytesInUse ${bytesInUse ? 'available' : 'missing'})`, async () => {
+  const storage = quotaStorage({ bytesInUse });
+  for (let i = 0; i < 6; i++) {
+    await finish(storage, sortJob(`sort-${i}`));
+    // The operation that just finished always keeps its backup.
+    assert.equal(storage.data.history[0].id, `sort-${i}`);
+    assert.deepEqual((await hydrateJobs(storage, [storage.data.history[0]]))[0].sourceBefore.items.length, 5000);
+    assert.equal(storage.data.historyCount, storage.data.history.length);
+    // Every stored backup still belongs to a history record, and together they respect the budget.
+    const referenced = new Set(storage.data.history.flatMap(record => Object.values(record.payloadRefs)));
+    assert.deepEqual(payloadKeys(storage).filter(key => !referenced.has(key)), []);
+    assert.ok(storage.data.history.length === 1 || storage.used() <= store.HISTORY_BYTES + 65536, `history holds ${storage.used()} bytes`);
+  }
+});
+test('small operations still keep the last ten backups', async () => {
+  const storage = quotaStorage();
+  for (let i = 0; i < 12; i++) await finish(storage, sortJob(`small-${i}`, 100));
+  assert.equal(storage.data.history.length, 10);
+  assert.equal(storage.data.history.at(-1).id, 'small-2');
+});
+test('size pruning drops the oldest records first and never the one being archived', async () => {
+  const storage = quotaStorage();
+  for (let i = 0; i < 4; i++) await finish(storage, sortJob(`medium-${i}`, 1500));
+  const before = storage.data.history.map(record => record.id);
+  await finish(storage, sortJob('huge', 5000));
+  assert.equal(storage.data.history[0].id, 'huge');
+  assert.deepEqual(storage.data.history.slice(1).map(record => record.id), before.slice(0, storage.data.history.length - 1));
+  assert.ok(storage.data.history.length < 5);
+  assert.ok(payloadKeys(storage).every(key => storage.data.history.some(record => Object.values(record.payloadRefs).includes(key))));
+});
+test('a failed size check never blocks the archive of a finished operation', async () => {
+  const storage = quotaStorage();
+  storage.getBytesInUse = async () => { throw new Error('Unavailable'); };
+  for (let i = 0; i < 3; i++) await finish(storage, sortJob(`job-${i}`, 100));
+  assert.deepEqual(storage.data.history.map(record => record.id), ['job-2', 'job-1', 'job-0']);
+  assert.equal(storage.data.activeJob, null);
+});
+test('clearing history deletes archived backups and stray payloads, keeping the active operation and saved selection', async () => {
+  const storage = quotaStorage();
+  for (let i = 0; i < 3; i++) await finish(storage, sortJob(`past-${i}`, 100));
+  const active = sortJob('active', 100); await saveJob(storage, active);
+  storage.data.queue = { id: 'queue', items: active.items.slice(0, 2), sourceBefore: active.sourceBefore };
+  storage.data['job-payload:orphan:items'] = [1, 2, 3];
+  storage.data.watchLaterSources = [{ id: 'PLabcdefghij1' }];
+  const result = await store.clearHistory(storage);
+  assert.deepEqual(result, { cleared: 3 });
+  assert.deepEqual(storage.data.history, []); assert.equal(storage.data.historyCount, 0);
+  assert.deepEqual(payloadKeys(storage).sort(), Object.values(storage.data.activeJob.payloadRefs).sort());
+  assert.equal((await hydrateJobs(storage, [storage.data.activeJob]))[0].items.length, 100);
+  assert.equal(storage.data.queue.items.length, 2);
+  assert.deepEqual(storage.data.watchLaterSources, [{ id: 'PLabcdefghij1' }]);
+  assert.deepEqual(await store.clearHistory(storage), { cleared: 0 });
 });
