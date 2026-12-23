@@ -205,6 +205,45 @@ class BrowserFixture(unittest.TestCase):
         master.click()
         expect(page.locator('.yt-multiselect-checkbox:checked')).to_have_count(0)
         self.assertEqual(master.get_attribute('aria-checked'), 'false')
+    def test_a_press_walks_a_5000_row_playlist_once(self):
+        page = self.browser.new_page(viewport={'width': 1280, 'height': 850})
+        self.addCleanup(page.close)
+        # Count full row enumerations: each one starts by finding the visible page container.
+        page.add_init_script('''
+            window.rowPasses = 0;
+            const queryAll = Document.prototype.querySelectorAll;
+            Document.prototype.querySelectorAll = function (selector) {
+                if (selector === 'ytd-page-manager > *' || selector === 'ytd-browse') window.rowPasses++;
+                return queryAll.call(this, selector);
+            };
+        ''')
+        page.goto(f'http://127.0.0.1:{self.server.server_port}/tools/content-fixture.html?rows=5000')
+        page.locator('#yt-multiselect-toggle').click()
+        expect(page.locator('.count')).to_contain_text('0 / 5000 selected', timeout=60000)
+        self.assertEqual(page.locator('ytd-playlist-video-renderer').count(), 5000)
+        page.wait_for_timeout(400)  # let the observer's own coalesced scan finish
+        press = '''([index, shiftKey]) => {
+            const row = document.querySelectorAll('ytd-playlist-video-renderer')[index], before = window.rowPasses;
+            for (const [type, Kind] of [['pointerdown', PointerEvent], ['mousedown', MouseEvent], ['click', MouseEvent]]) row.dispatchEvent(new Kind(type, {bubbles: true, cancelable: true, shiftKey}));
+            return window.rowPasses - before;
+        }'''
+        self.assertEqual(page.evaluate(press, [10, False]), 1)
+        expect(page.locator('.count')).to_contain_text('1 / 5000 selected')
+        self.assertEqual(page.evaluate(press, [60, True]), 1)
+        expect(page.locator('.count')).to_contain_text('51 / 5000 selected')
+        # A press on an already selected row also checks whether it can start a group drag.
+        self.assertEqual(page.evaluate(press, [30, False]), 1)
+        expect(page.locator('.count')).to_contain_text('50 / 5000 selected')
+        self.assertEqual(page.locator('.yt-multiselect-checkbox:checked').count(), 50)
+        # Starting a group drag from a selected row needs no walk at all: the pressed row is the evidence.
+        drag = page.evaluate('''() => {
+            const row = document.querySelectorAll('ytd-playlist-video-renderer')[20], before = window.rowPasses, transfer = new DataTransfer();
+            row.dispatchEvent(new DragEvent('dragstart', {bubbles: true, cancelable: true, dataTransfer: transfer}));
+            const carried = transfer.getData('text/plain'), passes = window.rowPasses - before;
+            document.dispatchEvent(new DragEvent('dragend', {bubbles: true}));
+            return [carried, passes];
+        }''')
+        self.assertEqual(drag, ['50 selected playlist videos', 0])
     def test_card_click_tint_keyboard_focus_and_stable_menu(self):
         page = self.open_page()
         row = page.locator('ytd-playlist-video-renderer').first

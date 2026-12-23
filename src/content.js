@@ -143,21 +143,33 @@
     }
   }
   function canonical(item) { return { ...item, key: item.setVideoId ? `entry:${item.setVideoId}` : item.key }; }
-  function info(row) {
+  // Every scan re-reads every loaded row, so on a long playlist each link is parsed once per href.
+  const parsedLinks = new Map();
+  function parseLink(href) {
+    let link = parsedLinks.get(href);
+    if (link !== undefined) return link;
+    link = null;
+    try {
+      const url = new URL(href, location.origin), videoId = url.searchParams.get('v') || url.pathname.match(/^\/shorts\/([A-Za-z0-9_-]{11})/)?.[1];
+      if (/^[A-Za-z0-9_-]{11}$/.test(videoId || '')) link = { videoId, index: url.searchParams.get('index') };
+    } catch {}
+    if (parsedLinks.size >= 20000) parsedLinks.clear();
+    parsedLinks.set(href, link);
+    return link;
+  }
+  function info(row, list = playlistId()) {
     const anchor = row.querySelector(SELECTORS.titleLink) || row.querySelector(SELECTORS.videoLink);
     if (!anchor) return null;
-    let url; try { url = new URL(anchor.href, location.origin); } catch { return null; }
-    const videoId = url.searchParams.get('v') || url.pathname.match(/^\/shorts\/([A-Za-z0-9_-]{11})/)?.[1];
-    if (!/^[A-Za-z0-9_-]{11}$/.test(videoId || '')) return null;
-    const indexText = url.searchParams.get('index') || row.querySelector(SELECTORS.index)?.textContent.trim();
+    const link = parseLink(anchor.href);
+    if (!link) return null;
+    const videoId = link.videoId, indexText = link.index || row.querySelector(SELECTORS.index)?.textContent.trim();
     const index = /^[0-9]+$/.test(indexText || '') ? Number(indexText) - 1 : null;
     let exact = /** @type {any} */ (null);
-    if (snapshot?.complete && snapshot.playlistId === playlistId()) {
+    if (snapshot?.complete && snapshot.playlistId === list) {
       if (index !== null) { const atIndex = byIndex.get(index); if (atIndex?.videoId === videoId) exact = atIndex; }
       else { exact = byVideo.get(videoId); }
     }
     if (exact?.setVideoId) return canonical({ ...exact, durationSeconds: exact.durationSeconds ?? rowDuration(row) });
-    const list = playlistId();
     return { key: list && index !== null ? `row:${list}:${videoId}:${index}` : `row:${scope}:${videoId}`, videoId, index, title: anchor.getAttribute('title') || anchor.textContent.trim() || videoId, channel: row.querySelector(SELECTORS.channel)?.textContent.trim() || '', durationSeconds: rowDuration(row), playlistId: list };
   }
   function loadedRows() {
@@ -165,8 +177,8 @@
     const playlistPage = location.pathname === '/playlist';
     const pages = [...document.querySelectorAll(playlistPage ? SELECTORS.browsePage : SELECTORS.pageChildren)].filter(visible);
     const page = pages[pages.length - 1] || document;
-    const selector = playlistPage ? `${SELECTORS.playlistRow},${SELECTORS.playlistShortsTile}` : ROWS;
-    return [...page.querySelectorAll(selector)].filter(row => visible(row) && !row.parentElement?.closest(ROWS)).map(row => ({ row, item: info(row) })).filter(entry => entry.item);
+    const selector = playlistPage ? `${SELECTORS.playlistRow},${SELECTORS.playlistShortsTile}` : ROWS, list = playlistId();
+    return [...page.querySelectorAll(selector)].filter(row => visible(row) && !row.parentElement?.closest(ROWS)).map(row => ({ row, item: info(row, list) })).filter(entry => entry.item);
   }
   function reconcileSnapshot() {
     if (!snapshot?.complete) return;
@@ -528,19 +540,21 @@
   });
   flyout.addEventListener('focusout', event => { if (!flyout.contains(/** @type {Node | null} */ (event.relatedTarget))) scheduleFlyoutClose(); });
   flyout.addEventListener('focusin', () => clearTimeout(flyoutCloseTimer));
-  function scan() {
+  // `known` is a row list enumerated earlier in the same event. Walking every row of a
+  // long playlist is the costly part of a scan, so one event does it once.
+  function scan(known = /** @type {{ row: Element, item: any }[] | null} */ (null)) {
     if (!observing?.length) observeTargets();
     if (!host.isConnected) (document.querySelector(SELECTORS.app) || document.documentElement).append(host);
     mountToggle();
     mountSidebarShortcuts();
     mountDrawerShortcuts();
     for (const rail of document.querySelectorAll(`${SELECTORS.miniGuide},${SELECTORS.guideDrawer}`)) bindRail(rail);
-    if (scope !== navigationScope()) { clearDrag(); scope = navigationScope(); closePanel(); showMenu(false); notice(''); selected.clear(); setSnapshot(null); lastAnchor = null; needsReload = false; if (enabled) readPlaylist(); }
+    if (scope !== navigationScope()) { known = null; clearDrag(); scope = navigationScope(); closePanel(); showMenu(false); notice(''); selected.clear(); setSnapshot(null); lastAnchor = null; needsReload = false; if (enabled) readPlaylist(); }
     if (!enabled) {
       for (const row of document.querySelectorAll('.yt-multiselect-row')) releaseRow(row);
       update(); return;
     }
-    const entries = loadedRows(), currentRows = new Set(entries.map(entry => entry.row)), reorderable = canReorder(entries);
+    const entries = known || loadedRows(), currentRows = new Set(entries.map(entry => entry.row)), reorderable = canReorder(entries);
     // Fail soft if YouTube's markup changed: say so once instead of silently doing nothing.
     clearTimeout(noRowsTimer);
     if (!entries.length) noRowsTimer = setTimeout(() => { if (enabled && !loadedRows().length && !noRowsNotified.has(scope)) { noRowsNotified.add(scope); notice('No videos found on this page. If YouTube recently changed its layout, selection may not work here yet.'); } }, 5000);
@@ -561,11 +575,16 @@
           // In selection mode a click picks videos. Drop any text range the click itself made
           // (Shift-click, double-click) so it cannot take over the copy shortcut afterwards.
           getSelection()?.removeAllRanges();
-          const choose = !selected.has(current.key), entries = loadedRows();
-          const from = entries.findIndex(entry => entry.item.key === lastAnchor), to = entries.findIndex(entry => entry.row === row);
-          const range = /** @type {MouseEvent} */ (event).shiftKey && from >= 0 ? entries.slice(Math.min(from, to), Math.max(from, to) + 1) : [{ item: current }];
+          const choose = !selected.has(current.key);
+          let range = [{ item: current }], entries = /** @type {{ row: Element, item: any }[] | null} */ (null);
+          // Only a Shift range needs the row order; a plain click knows its one row.
+          if (/** @type {MouseEvent} */ (event).shiftKey && lastAnchor) {
+            const rows = entries = loadedRows();
+            const from = rows.findIndex(entry => entry.item.key === lastAnchor), to = rows.findIndex(entry => entry.row === row);
+            if (from >= 0 && to >= 0) range = rows.slice(Math.min(from, to), Math.max(from, to) + 1);
+          }
           for (const entry of range) { if (choose) selected.set(entry.item.key, entry.item); else selected.delete(entry.item.key); }
-          lastAnchor = current.key; syncRows();
+          lastAnchor = current.key; scan(entries);
         }, true);
         row.addEventListener('contextmenu', event => {
           if (!enabled || !selected.size || !selected.has(info(row)?.key)) return;
@@ -798,8 +817,8 @@
     operationStatus.queue = result.queue; deselect(); notice(`${plural(result.queue.items.length, 'video')} ready to ${kind === 'move' ? 'move' : 'copy to another playlist'}.`, 'Choose playlist', saveDialog, true); return result;
   }
   function cutDialog() { return queueSelection('move'); }
-  function reorderArgs() {
-    if (!canReorder()) throw new Error('Select videos in an editable playlist to change their order.');
+  function reorderArgs(entries) {
+    if (!canReorder(entries)) throw new Error('Select videos in an editable playlist to change their order.');
     return { ...selectionArgs(), expectedOrder: snapshot.items.map(item => item.setVideoId) };
   }
   function reorderDialog() {
@@ -1081,13 +1100,14 @@
   for (const type of ['pointerdown', 'mousedown']) document.addEventListener(type, event => {
     if (!enabled || working) return;
     const row = dragRow(event);
-    if (row && selected.has(info(row)?.key) && canReorder()) event.stopImmediatePropagation();
+    // The pressed row is the loaded playlist row canReorder asks for; no need to walk them all.
+    if (row && selected.has(info(row)?.key) && canReorder([{ row }])) event.stopImmediatePropagation();
   }, true);
   document.addEventListener('dragstart', event => {
     if (!enabled || working || !event.dataTransfer) return;
     const row = dragRow(event);
-    if (!row || !selected.has(info(row)?.key) || !canReorder()) return;
-    const args = reorderArgs(); groupDrag = { args, selectedIds: new Set(args.keys), scope }; event.stopImmediatePropagation();
+    if (!row || !selected.has(info(row)?.key) || !canReorder([{ row }])) return;
+    const args = reorderArgs([{ row }]); groupDrag = { args, selectedIds: new Set(args.keys), scope }; event.stopImmediatePropagation();
     event.dataTransfer.clearData(); event.dataTransfer.setData('text/plain', `${selected.size} selected playlist videos`); event.dataTransfer.effectAllowed = 'move';
     event.dataTransfer.setDragImage(row, 24, 24); closePanel(); showMenu(false); notice('');
   }, true);

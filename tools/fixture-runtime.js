@@ -5,6 +5,11 @@ const fixtureItems = [
   { setVideoId: 'four', videoId: '23456789012', title: 'A calmer workflow', channel: 'Open Classroom', index: 3, durationSeconds: 180 },
   { setVideoId: 'five', videoId: '34567890123', title: 'Small changes that help', channel: 'Build Notes', index: 4, durationSeconds: 210 }
 ];
+// ?rows=5000 replaces the five demo videos with a large synthetic playlist for performance checks.
+const fixtureRowCount = Math.min(5000, Number(new URL(location.href).searchParams.get('rows')) || 0);
+if (fixtureRowCount > fixtureItems.length) fixtureItems.splice(0, fixtureItems.length, ...Array.from({ length: fixtureRowCount }, (_, index) => ({
+  setVideoId: `row-${index}`, videoId: `v${String(index).padStart(10, '0')}`, title: `Synthetic video ${index + 1}`, channel: `Channel ${index % 40}`, index, durationSeconds: 60 + (index * 37) % 3600
+})));
 const savedOrder = JSON.parse(sessionStorage.getItem('fixture-order') || 'null');
 if (Array.isArray(savedOrder) && savedOrder.length === fixtureItems.length && new Set(savedOrder).size === fixtureItems.length && savedOrder.every(id => fixtureItems.some(item => item.setVideoId === id))) fixtureItems.sort((first, second) => savedOrder.indexOf(first.setVideoId) - savedOrder.indexOf(second.setVideoId));
 const fixtureStorage = { history: [], queue: null };
