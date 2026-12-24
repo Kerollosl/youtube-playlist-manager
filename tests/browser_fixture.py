@@ -530,6 +530,15 @@ class BrowserFixture(unittest.TestCase):
         self.assertEqual(self.selection_matches_rows(page), ['one', 'two', 'three', 'four'])
         menu.click()
         expect(page.get_by_role('menuitem', name='Delete from playlist', exact=False)).to_be_disabled()
+        page.keyboard.press('Escape')
+        # Rows that are not the playlist's entries cannot be dragged to a new place as a group either.
+        started = page.evaluate("""() => {
+                const rows = document.querySelectorAll('ytd-playlist-video-renderer'), transfer = new DataTransfer();
+                rows[0].dispatchEvent(new DragEvent('dragstart', {bubbles:true,cancelable:true,dataTransfer:transfer}));
+                return transfer.getData('text/plain');
+            }""")
+        # The extension's group drag names the selection; here the page's own drag is all that ran.
+        self.assertNotIn('selected playlist videos', started)
     def test_whole_playlist_picks_refuse_when_the_playlist_changed_elsewhere(self):
         # The page was drawn, then the playlist changed somewhere else: reversed, one video now
         # unavailable and one a repeat. The read knows; the rows do not.
