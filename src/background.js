@@ -52,6 +52,10 @@ async function api(tabId, command, timings) {
   return result;
 }
 
+// An undo of a delete of which YouTube certainly carried out no part. Each group of adds is journaled
+// before its first request and closed only by a read, so without an open one everything sent so far
+// was refused, or nothing was sent. The delete can then still be undone.
+const nothingRestored = job => job.kind === 'restore' && job.step === 'add' && !job.intent && !job.copied.length && !job.unseen;
 const storageFull = error => /quota[^.]*exceeded|QUOTA_BYTES/i.test(error?.message || '');
 async function save(job) {
   job.updatedAt = Date.now();
@@ -174,7 +178,8 @@ async function run(message) {
       let { activeJob } = /** @type {Record<string, any>} */ (await chrome.storage.local.get('activeJob'));
       [activeJob] = await hydrateJobs(chrome.storage.local, [activeJob]);
       if (message.jobId && message.jobId !== activeJob?.id) throw new Error('The saved operation changed.');
-      if (activeJob) { activeJob.phase = 'stopped'; await archive(activeJob); }
+      if (activeJob && nothingRestored(activeJob)) await discardJob(chrome.storage.local, activeJob);
+      else if (activeJob) { activeJob.phase = 'stopped'; await archive(activeJob); }
       return {};
     } finally { busy = false; }
   }
@@ -289,7 +294,13 @@ async function run(message) {
         throw error;
       }
       const io = makeIO(message.tabId, job), gone = new Set(removal.removed);
-      const after = await restoreItems(job, io, gone);
+      let after;
+      try { after = await restoreItems(job, io, gone); }
+      catch (/** @type {any} */ error) {
+        if (error.code !== 'STOPPED' || !nothingRestored(job)) throw error;
+        await discardJob(chrome.storage.local, job);
+        refuse('the undo was stopped first. You can still undo the delete.');
+      }
       const entries = restoredEntries(job, after);
       // An add that YouTube showed late counts: the last read decides, not the first impression.
       if (job.copied.some(id => !entries.has(job.items.find(item => item.setVideoId === id).videoId))) throw new Error('The playlist changed while videos were being put back. Stopped; nothing was removed.');

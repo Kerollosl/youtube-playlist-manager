@@ -1296,6 +1296,31 @@ test('undo delete can be stopped between batches while adding and while ordering
   assert.deepEqual([data.activeJob.phase, data.activeJob.step, data.activeJob.copied.length, data.activeJob.reordered.length], ['stopped', 'order', 2, 0]);
   assert.deepEqual(kinds(), ['ACTION_ADD_VIDEO', 'ACTION_ADD_VIDEO']);
 });
+test('an undo that YouTube certainly carried out no part of leaves the delete undoable when it is stopped', async () => {
+  const eleven = Array.from({ length: 11 }, (_, i) => i);
+  for (const when of ['before the first request', 'after a refused group']) {
+    const { before, id, undo } = await deleted(eleven, { count: 12 }), left = order(), set = chrome.storage.local.set; let sent = 0;
+    const stop = () => send({ type: 'STOP', jobId: data.activeJob.id });
+    if (when === 'before the first request') chrome.storage.local.set = async update => { await set(update); if (data.activeJob?.kind === 'restore') await stop(); };
+    let result;
+    try { result = await withEdits(async () => { sent++; await stop(); return refusal(); }, () => undoDelete(id)); } finally { chrome.storage.local.set = set; }
+    assert.equal(sent, when === 'before the first request' ? 0 : 10);
+    assert.equal(result.ok, false); assert.equal(result.jobId, undefined);
+    assert.equal(result.error, 'Nothing was put back: the undo was stopped first. You can still undo the delete.');
+    assert.deepEqual(order(), left); assert.equal(data.activeJob, null); assert.deepEqual(data.undoSort, undo); assert.equal(data.history[0].id, id);
+    assert.equal((await undoDelete(id)).ok, true); assert.deepEqual(videos(), before.map(entry => entry.videoId));
+  }
+});
+test('closing an undo whose worker died frees the delete only if the journal shows that nothing was sent', async () => {
+  for (const sending of [false, true]) {
+    const { id, undo } = await deleted([1]), set = chrome.storage.local.set; let journal;
+    chrome.storage.local.set = async update => { await set(update); if (data.activeJob?.kind === 'restore' && Boolean(data.activeJob.intent) === sending) journal ||= clone(data); };
+    try { await undoDelete(id); } finally { chrome.storage.local.set = set; }
+    data = journal;
+    assert.equal((await send({ type: 'DISMISS', jobId: data.activeJob.id })).ok, true);
+    assert.equal(data.activeJob, null); assert.deepEqual(data.undoSort, sending ? null : undo); assert.equal(data.history.length, sending ? 2 : 1);
+  }
+});
 test('undo delete stops when the playlist changes under it, in either step, and removes nothing', async () => {
   for (const step of ['add', 'order']) {
     const { id } = await deleted([0, 1]);
