@@ -217,6 +217,10 @@ export function addVideoInPage(videoId, expectedFingerprint) {
 // it look absent: those videos were added again, failed verification, were
 // un-recorded and came back on the next sync, even after the user removed them.
 // A read that is not complete is no answer at all; sync must not act on a guess.
+// One exception: the reader only knows an empty playlist by its exact English
+// message. It also reports, separately, a body that lists no video, continues
+// nowhere and shows no count (`noVideos`). That is an empty Watch Later in any
+// wording, and a first sync must be able to fill it.
 export async function readWatchLater(run) {
   let result;
   try { result = await run({ type: 'read', playlistId: 'WL' }); } catch (/** @type {any} */ err) {
@@ -225,6 +229,7 @@ export async function readWatchLater(run) {
   if (!result) return { ok: false, ids: [], error: 'No result from page.' };
   if (!result.ok) return { ok: false, ids: [], error: result.error || 'Watch Later could not be read.' };
   if (!result.complete) {
+    if (result.noVideos === true && result.fingerprint) return { ok: true, ids: [], fingerprint: result.fingerprint };
     const detail = result.warnings?.[0];
     return { ok: false, ids: [], fingerprint: result.fingerprint, error: `Watch Later could not be read to the end${detail ? `: ${detail}` : '.'}` };
   }

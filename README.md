@@ -20,7 +20,7 @@ Since that release, in the same version:
 - Ctrl/Cmd+C leaves highlighted page text to the browser instead of copying the selected links. Select all works on playlists that contain an entry without a usable video ID. Counts read correctly for one item.
 - A failed playlist page is retried in place rather than discarding the whole read, and each rate-limited attempt gets its own time limit.
 - Long playlists: one press walks the rows once instead of up to four times.
-- **Watch Later sync** reads all of Watch Later, not only its first 100 videos, so videos further down are neither added again nor reported as missing. A playlist whose feed cannot be read (deleted or private, for example) no longer holds back the others: it keeps its own place and is picked up from there when it answers again. When the sync has to open YouTube in a background tab and that tab does not finish loading within 25 seconds, the sync ends with a message instead of staying “in progress”.
+- **Watch Later sync** reads all of Watch Later, not only its first 100 videos, so videos further down are neither added again nor reported as missing. An empty Watch Later is recognised whatever language YouTube is in. A playlist whose feed cannot be read (deleted or private, for example) no longer holds back the others: it keeps its own place and is picked up from there when it answers again. When the sync has to open YouTube in a background tab and that tab does not finish loading within 25 seconds, the sync ends with a message instead of staying “in progress”.
 - Flyout rows are announced as links, **Cancel** in the sort, move and delete panels returns focus to the menu button, and notices use the available width on narrow screens.
 
 ### Version 1.9.0

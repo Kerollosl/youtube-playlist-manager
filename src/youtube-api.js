@@ -330,7 +330,7 @@ export async function youtubeCommand(command) {
   const warnings = [];
   const result = { ok: true, playlistId: command.playlistId, fingerprint, items: /** @type {any[]} */ ([]),
     title: data.metadata?.playlistMetadataRenderer?.title || text(header?.title) || command.playlistId,
-    complete: false, editable: false, canReorder: false, warnings,
+    complete: false, editable: false, canReorder: false, noVideos: false, warnings,
     diagnostics: {
       listCount: lists.length,
       listKeys: lists.map(list => Object.keys(list || {})),
@@ -455,6 +455,36 @@ export async function youtubeCommand(command) {
       || videoStats.some(value => Number(value.replace(/[^\d]/g, '')) > 0);
     if (!terminalEmpty || positiveCount) {
       warnings.push('YouTube playlist structure is unrecognized. No complete snapshot is available.');
+      // The marker above is English and exact, so an empty playlist in another language, or
+      // with other wording, is never `complete`. That stays so: the tools that edit a playlist
+      // rely on it. `noVideos` is a separate, weaker answer for a caller that only asks what
+      // the playlist holds (Watch Later sync): YouTube rendered a body for this signed-in
+      // session, and it lists no video, continues nowhere and shows no count. A body this
+      // reader cannot walk to the end, or anything that hints at videos, is not "empty".
+      // (A page carrying an error notice never gets here: the request above rejects it.)
+      const names = (node, keys, depth = 0) => {
+        if (!node || typeof node !== 'object') return false;
+        if (depth > 60) return true;
+        if (Array.isArray(node)) return node.some(child => names(child, keys, depth + 1));
+        return Object.keys(node).some(key => keys.includes(key) || names(node[key], keys, depth + 1));
+      };
+      const continues = node => {
+        if (!node || typeof node !== 'object') return false;
+        if (Array.isArray(node)) return node.some(continues);
+        return Object.entries(node).some(([key, value]) => key === 'continuations' && (!Array.isArray(value) || value.length > 0) || continues(value));
+      };
+      const digits = value => { const shown = text(value).replace(/[^\d]/g, ''); return shown ? Number(shown) : 0; };
+      // The legacy header and sidebar give the video count first, in any language.
+      const shownCount = positiveCount || digits(header?.stats?.[0]) > 0
+        || containers(data.sidebar, 'playlistSidebarPrimaryInfoRenderer').some(info => digits(info?.stats?.[0]) > 0);
+      const body = data.contents;
+      result.noVideos = !shownCount && !grids.length
+        && Boolean(body) && typeof body === 'object' && Object.keys(body).length > 0
+        && !names([body, data.header, data.sidebar], ['videoId'])
+        && !names(body, ['continuationItemRenderer', 'continuationCommand', 'continuationEndpoint', 'nextContinuationData', 'reloadContinuationData'])
+        && !continues(body)
+        && data.responseContext?.mainAppWebResponseContext?.loggedOut !== true;
+      if (result.noVideos) assertSession();
       return result;
     }
     let pickerOptions = /** @type {any[] | null} */ (null);

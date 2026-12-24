@@ -346,7 +346,8 @@ const wlFirst = rows => ({ contents: { twoColumnBrowseResultsRenderer: { tabs: [
 const wlNext = rows => ({ onResponseReceivedActions: [{ appendContinuationItemsAction: { targetId: 'WL', continuationItems: rows } }] });
 // A Watch Later of `ids`, served 100 per page like YouTube. `fail(body)` makes a request fail.
 // The reader's waits between retries run at once; its per-attempt time limit never fires.
-function watchLaterPage(ids, fail = () => false) {
+// While `ids` is empty, `emptyState()` supplies the page YouTube shows instead of a list.
+function watchLaterPage(ids, fail = () => false, emptyState = null) {
   const requests = [];
   const config = { INNERTUBE_CONTEXT: { client: { clientName: 'WEB', clientVersion: '2.x' }, user: { onBehalfOfUser: 'ch' } },
     SESSION_INDEX: 0, DATASYNC_ID: 'acct', LOGGED_IN: true };
@@ -355,8 +356,11 @@ function watchLaterPage(ids, fail = () => false) {
     setTimeout: (fn, ms) => ms < 20000 ? setTimeout(fn, 0) : 0, clearTimeout,
     fetch: async (url, options) => {
       const body = JSON.parse(options.body);
+      // The reader asks the save picker whether an empty playlist is editable. Sync does not care.
+      if (url.includes('get_add_to_playlist')) return { ok: true, status: 200, json: async () => ({ contents: [] }) };
       requests.push(body.continuation ?? body.browseId);
       if (fail(body)) throw new Error('network');
+      if (!ids.length && emptyState) return { ok: true, status: 200, json: async () => emptyState() };
       const page = body.continuation ? Number(body.continuation.slice(4)) : 0;
       const rows = ids.slice(page * 100, page * 100 + 100).map(wlRow);
       if (ids.length > (page + 1) * 100) rows.push(token(`page${page + 1}`));
@@ -365,7 +369,7 @@ function watchLaterPage(ids, fail = () => false) {
   vm.createContext(sandbox);
   vm.runInContext(INNERTUBE, sandbox);
   const command = vm.runInContext(`(${youtubeCommand.toString()})`, sandbox);
-  return { config, requests, read: () => readWatchLater(command) };
+  return { config, requests, command, read: () => readWatchLater(command) };
 }
 const many = count => Array.from({ length: count }, (_, n) => VID(n));
 
@@ -401,8 +405,8 @@ test('a Watch Later read that cannot reach the end is no answer, never a partial
 
 // A sync whose Watch Later reads and additions go through the reader above, against one shared list.
 const NEW = 'newvideo001'; // the reader only accepts real 11-character video IDs
-function liveHarness({ watchLater, feed, fail = () => false, stored = {} }) {
-  const page = watchLaterPage(watchLater, body => fail(body, page));
+function liveHarness({ watchLater, feed, fail = () => false, stored = {}, emptyState = null }) {
+  const page = watchLaterPage(watchLater, body => fail(body, page), emptyState);
   const h = harness({ sources: [{ id: PL(1) }], stored: { [KEYS.lastSync]: 5, ...stored }, feeds: { [PL(1)]: feed } });
   h.deps.readWatchLater = () => page.read();
   h.deps.addVideo = async (_tab, id) => { h.added.push(id); watchLater.push(id); return { ok: true, status: 200 }; };
@@ -452,6 +456,111 @@ test('a later Watch Later page failing after the additions keeps the clock and t
   const again = await h.sync.runSync();
   assert.deepEqual([again.added, again.errors], [0, 0]);
   assert.deepEqual(h.added, [NEW]);
+});
+
+// --- An empty Watch Later -------------------------------------------------------------------
+// The page YouTube sends for a playlist with nothing in it: a message where the list would be.
+const emptyWatchLater = (message, { header = {}, rows, extra = {} } = {}) => ({
+  responseContext: { mainAppWebResponseContext: { loggedOut: false } },
+  header: { pageHeaderRenderer: { content: { pageHeaderViewModel: {} } }, ...header },
+  microformat: { microformatDataRenderer: { urlCanonical: 'https://www.youtube.com/playlist?list=WL' } },
+  contents: { twoColumnBrowseResultsRenderer: { tabs: [{ tabRenderer: { selected: true, content: { sectionListRenderer: { contents: [{ itemSectionRenderer: {
+    contents: rows || [{ messageRenderer: { text: { simpleText: message } } }] } }] } } } }] } },
+  ...extra
+});
+const ENGLISH = 'No videos in this playlist yet', SPANISH = 'Aún no hay vídeos en esta playlist';
+const emptyRead = state => { const page = watchLaterPage([], () => false, state); return { page, read: page.read() }; };
+
+test('an empty Watch Later reads as empty in English and in any other wording, with the account still identified', async () => {
+  const english = watchLaterPage([], () => false, () => emptyWatchLater(ENGLISH));
+  const strict = await english.command({ type: 'read', playlistId: 'WL' });
+  assert.deepEqual([strict.complete, strict.noVideos, strict.items.length], [true, false, 0]);
+  const known = await english.read();
+  assert.deepEqual([known.ok, known.ids], [true, []]);
+  assert.match(known.fingerprint, /^[a-f0-9]{64}$/);
+
+  // The reader itself stays strict about wording it does not know: the playlist tools must not edit on it.
+  const spanish = watchLaterPage([], () => false, () => emptyWatchLater(SPANISH));
+  const unknown = await spanish.command({ type: 'read', playlistId: 'WL' });
+  assert.deepEqual([unknown.ok, unknown.complete, unknown.editable, unknown.noVideos], [true, false, false, true]);
+  assert.match(unknown.warnings[0], /structure is unrecognized/);
+  // Sync only asks what Watch Later holds, and the answer is "nothing", for the same account.
+  assert.deepEqual(await spanish.read(), { ok: true, ids: [], fingerprint: known.fingerprint });
+  // Wording for Watch Later that is not a plain message row is fine too, as long as nothing hints at videos.
+  const promo = await emptyRead(() => emptyWatchLater('', { rows: [{ backgroundPromoRenderer: { title: { simpleText: 'Guarda vídeos para verlos más tarde' } } }] })).read;
+  assert.deepEqual([promo.ok, promo.ids], [true, []]);
+  const noCount = await emptyRead(() => emptyWatchLater(SPANISH, { header: { playlistHeaderRenderer: { playlistId: 'WL', stats: [{ simpleText: 'Sin vídeos' }, { simpleText: 'Actualizado el 3 dic 2026' }] } } })).read;
+  assert.deepEqual([noCount.ok, noCount.ids], [true, []]);
+  // An empty list of continuations is the end, not more to load.
+  const ended = await emptyRead(() => { const page = emptyWatchLater(SPANISH); page.contents.twoColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.sectionListRenderer.continuations = []; return page; }).read;
+  assert.deepEqual([ended.ok, ended.ids], [true, []]);
+});
+
+test('an unrecognized Watch Later page that hints at videos is refused, never read as empty', async () => {
+  const refused = async (name, state) => {
+    const { page, read } = emptyRead(state);
+    const result = await read;
+    assert.deepEqual([result.ok, result.ids], [false, []], name);
+    assert.match(result.error, /could not be read to the end/, name);
+    assert.equal((await page.command({ type: 'read', playlistId: 'WL' })).noVideos, false, name);
+  };
+  // A list format this reader does not know, with a video in it.
+  await refused('a videoId in the body', () => emptyWatchLater(SPANISH, { rows: [{ futureVideoRowViewModel: { onTap: { watchEndpoint: { videoId: VID(1) } } } }] }));
+  await refused('a videoId beside the message', () => emptyWatchLater(SPANISH, { rows: [{ messageRenderer: { text: { simpleText: SPANISH } } }, { futureShelf: { items: [{ videoId: VID(2) }] } }] }));
+  await refused('a play button pointing at a video', () => emptyWatchLater(SPANISH, { header: { playlistHeaderRenderer: { playlistId: 'WL', playButton: { buttonRenderer: { navigationEndpoint: { watchEndpoint: { videoId: VID(3) } } } } } } }));
+  // No list, but the page says the playlist has videos.
+  await refused('a positive count in another language', () => emptyWatchLater(SPANISH, { header: { playlistHeaderRenderer: { playlistId: 'WL', stats: [{ runs: [{ text: '3' }, { text: ' vídeos' }] }] } } }));
+  await refused('a positive count in the count field', () => emptyWatchLater(SPANISH, { header: { playlistHeaderRenderer: { playlistId: 'WL', numVideosText: { simpleText: '12 vídeos' } } } }));
+  await refused('a positive English count in the modern header', () => emptyWatchLater(SPANISH, { header: { pageHeaderRenderer: { content: { pageHeaderViewModel: {
+    metadata: { contentMetadataViewModel: { metadataRows: [{ metadataParts: [{ text: { content: '3 videos' } }] }] } } } } } } }));
+  await refused('a positive count in the sidebar', () => emptyWatchLater(SPANISH, { extra: { sidebar: { playlistSidebarRenderer: { items: [{ playlistSidebarPrimaryInfoRenderer: { stats: [{ simpleText: '7 vídeos' }] } }] } } } }));
+  // More to load.
+  await refused('a continuation row', () => emptyWatchLater(SPANISH, { rows: [{ messageRenderer: { text: { simpleText: SPANISH } } }, token('more')] }));
+  await refused('a legacy continuation', () => { const page = emptyWatchLater(SPANISH); page.contents.twoColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.sectionListRenderer.continuations = [{ nextContinuationData: { continuation: 'more' } }]; return page; });
+  await refused('a continuation of a kind not seen before', () => { const page = emptyWatchLater(SPANISH); page.contents.twoColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.sectionListRenderer.continuations = [{ futureContinuation: { next: 'more' } }]; return page; });
+  // Not a playlist page at all.
+  await refused('no body', () => ({ responseContext: {}, alerts: [{ alertRenderer: { type: 'INFO', text: { simpleText: 'x' } } }] }));
+  await refused('a signed-out response', () => emptyWatchLater(SPANISH, { extra: { responseContext: { mainAppWebResponseContext: { loggedOut: true } } } }));
+  // An error notice or another playlist's page fails the read, as for every other read.
+  const failed = await emptyRead(() => emptyWatchLater(SPANISH, { extra: { alerts: [{ alertRenderer: { type: 'ERROR', text: { simpleText: 'La playlist no existe.' } } }] } })).read;
+  assert.deepEqual([failed.ok, failed.ids], [false, []]);
+  assert.match(failed.error, /reported a playlist error/);
+  const other = emptyWatchLater(SPANISH); other.microformat.microformatDataRenderer.urlCanonical = 'https://www.youtube.com/playlist?list=PLabcdefghij1';
+  const wrong = await emptyRead(() => other).read;
+  assert.equal(wrong.ok, false);
+  assert.match(wrong.error, /different playlist/);
+});
+
+test('a first sync fills an empty Watch Later whatever its wording, then verifies against the real list', async () => {
+  const watchLater = [];
+  const h = liveHarness({ watchLater, feed: [E(NEW, 10)], emptyState: () => emptyWatchLater(SPANISH), stored: { [KEYS.lastSync]: undefined } });
+  const result = await h.sync.runSync();
+  assert.deepEqual([result.added, result.errors, result.aborted], [1, 0, false]);
+  assert.deepEqual(watchLater, [NEW]);
+  assert.ok(h.data[KEYS.log].some(entry => /Verified all 1 in Watch Later/.test(entry.text)));
+  assert.deepEqual(h.data[KEYS.added], [NEW]);
+  assert.equal(h.data[KEYS.lastSync], 1_000_000);
+  assert.match(h.data[KEYS.fingerprint], /^[a-f0-9]{64}$/);
+  // The user empties Watch Later again: the video stays on record and is not put back.
+  watchLater.length = 0; h.data[KEYS.lastSync] = 5;
+  const again = await h.sync.runSync();
+  assert.deepEqual([again.added, again.errors], [0, 0]);
+  assert.deepEqual(watchLater, []);
+});
+
+test('the account check still runs on an empty Watch Later', async () => {
+  // The record belongs to another account: it is reset, and the video goes to the one signed in now.
+  const watchLater = [];
+  const h = liveHarness({ watchLater, feed: [E(NEW, 10)], emptyState: () => emptyWatchLater(SPANISH), stored: { [KEYS.fingerprint]: 'another-account', [KEYS.added]: [NEW] } });
+  const result = await h.sync.runSync();
+  assert.deepEqual([result.added, result.errors], [1, 0]);
+  assert.ok(h.data[KEYS.log].some(entry => /different YouTube account/.test(entry.text)));
+  assert.notEqual(h.data[KEYS.fingerprint], 'another-account');
+  // An account that changes while the page is being read invalidates the read, empty or not.
+  const switching = watchLaterPage([], () => false, () => { switching.config.DATASYNC_ID = 'someone-else'; return emptyWatchLater(SPANISH); });
+  const read = await switching.read();
+  assert.deepEqual([read.ok, read.ids], [false, []]);
+  assert.match(read.error, /account changed/);
 });
 
 test('log is capped at 50 entries', async () => {
