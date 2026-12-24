@@ -16,6 +16,16 @@ const fixtureStorage = { history: [], queue: null };
 const storageListeners = [];
 let fixtureReads = 0;
 function setActiveJob(job) { fixtureStorage.activeJob = job; storageListeners.forEach(listener => listener({ activeJob: { newValue: job } }, 'local')); }
+// Like the worker, only the newest finished operation can be undone, and only a sort that moved something.
+let fixtureEarlierOrder = null;
+function setUndo(value) { fixtureStorage.undoSort = value; storageListeners.forEach(listener => listener({ undoSort: { newValue: value } }, 'local')); }
+// A job that waits: tests publish checkpoints with setActiveJob, then stop it or let it finish.
+async function fixtureWaitingJob(job) {
+  setActiveJob(job);
+  while (!window.fixtureStop && !window.fixtureFinish) await new Promise(resolve => setTimeout(resolve, 10));
+  if (window.fixtureStop) { const stopped = { ...fixtureStorage.activeJob, phase: 'stopped' }; setActiveJob(stopped); return stopped; }
+  setActiveJob(null); return null;
+}
 window.chrome = {
   runtime: {
     getURL: path => new URL('../' + path, location.href).href,
@@ -72,22 +82,35 @@ window.chrome = {
       if (message.type === 'REMOVE') {
         const keys = new Set(message.keys);
         fixtureItems.splice(0, fixtureItems.length, ...fixtureItems.filter(item => !keys.has(item.setVideoId)));
+        setUndo(null);
         return { ok: true, job: { id: 'fixture-job', fingerprint: 'demo', kind: 'remove', phase: 'completed', sourceId: 'WL' } };
       }
       if (message.type === 'SORT') {
         const { sortPlan } = await import('../src/operations.js');
         const plan = sortPlan({ complete: true, fingerprint: 'demo', items: fixtureItems }, message.keys, message.sortBy, message.descending);
         if (url.searchParams.get('scenario') === 'stop') {
-          // A sort that waits. Tests publish checkpoints with setActiveJob, then stop it or let it finish.
-          setActiveJob({ id: 'fixture-job', fingerprint: 'demo', kind: 'sort', phase: 'sorting', itemCount: message.keys.length, reordered: [], sourceId: 'WL' });
-          while (!window.fixtureStop && !window.fixtureFinish) await new Promise(resolve => setTimeout(resolve, 10));
-          if (window.fixtureStop) { const job = { ...fixtureStorage.activeJob, phase: 'stopped' }; setActiveJob(job); return { ok: true, stopped: true, job }; }
-          setActiveJob(null);
+          const stopped = await fixtureWaitingJob({ id: 'fixture-job', fingerprint: 'demo', kind: 'sort', phase: 'sorting', itemCount: message.keys.length, reordered: [], sourceId: 'WL' });
+          if (stopped) return { ok: true, stopped: true, job: stopped };
         }
         const byId = new Map(fixtureItems.map(item => [item.setVideoId, item]));
+        fixtureEarlierOrder = fixtureItems.map(item => item.setVideoId);
         fixtureItems.splice(0, fixtureItems.length, ...plan.desiredIds.map(id => byId.get(id)));
         sessionStorage.setItem('fixture-order', JSON.stringify(fixtureItems.map(item => item.setVideoId)));
-        return { ok: true, job: { id: 'fixture-job', fingerprint: 'demo', kind: 'sort', phase: 'completed', sourceId: 'WL' } };
+        setUndo(plan.actions.length ? { jobId: 'fixture-job', playlistId: 'WL' } : null);
+        return { ok: true, job: { id: 'fixture-job', fingerprint: 'demo', kind: 'sort', phase: 'completed', sourceId: 'WL', plannedMoves: plan.actions.length } };
+      }
+      if (message.type === 'UNDO_SORT') {
+        window.fixtureUndoRequest = structuredClone(message);
+        if (!message.jobId || message.jobId !== fixtureStorage.undoSort?.jobId) return { ok: false, error: 'Only the most recent sort can be undone, and something else has run since.' };
+        if (url.searchParams.get('scenario') === 'stop') {
+          const stopped = await fixtureWaitingJob({ id: 'fixture-undo', fingerprint: 'demo', kind: 'reorder', phase: 'reordering', itemCount: 4, plannedMoves: 4, reordered: [], sourceId: 'WL' });
+          if (stopped) return { ok: true, stopped: true, job: stopped };
+        }
+        const byId = new Map(fixtureItems.map(item => [item.setVideoId, item]));
+        fixtureItems.splice(0, fixtureItems.length, ...fixtureEarlierOrder.map(id => byId.get(id)));
+        sessionStorage.setItem('fixture-order', JSON.stringify(fixtureItems.map(item => item.setVideoId)));
+        setUndo(null);
+        return { ok: true, job: { id: 'fixture-undo', fingerprint: 'demo', kind: 'reorder', phase: 'completed', sourceId: 'WL', restores: message.jobId } };
       }
       if (message.type === 'REORDER') {
         if (url.searchParams.get('scenario') === 'stop') {

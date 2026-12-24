@@ -92,7 +92,7 @@
     if (name === 'quickSort') return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h12v2H3V5Zm0 6h9v2H3v-2Zm0 6h5v2H3v-2Zm15-12h2v10.2l2.6-2.6 1.4 1.4-5 5-5-5 1.4-1.4 2.6 2.6V5Z"></path></svg>';
     if (name === 'chevron') return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.4 18.4-1.4-1.4 5-5-5-5 1.4-1.4 6.4 6.4-6.4 6.4Z"></path></svg>';
     if (name === 'more') return '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="2"></circle><circle cx="12" cy="12" r="2"></circle><circle cx="12" cy="19" r="2"></circle></svg>';
-    const paths = { history: 'M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21a9 9 0 0 0 0-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z', sync: 'M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46C19.54 15.03 20 13.57 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74C4.46 8.97 4 10.43 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z', summary: "M12 2 15 9l7 3-7 3-3 7-3-7-7-3 7-3 3-7Z", mixed: 'M3 3h18v18H3V3Zm2 2v14h14V5H5Zm2 6h10v2H7v-2Z', close: 'M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12 19 17.6 17.6 19 12 13.4 6.4 19 5 17.6 10.6 12 5 6.4Z', all: 'M3 3h18v18H3V3Zm2 2v14h14V5H5Zm2 6 3 3 7-7 1.4 1.4L10 16.8 5.6 12.4 7 11Z', clear: 'M3 3h18v18H3V3Zm2 2v14h14V5H5Z', link: 'M10 7H7a5 5 0 0 0 0 10h3v-2H7a3 3 0 0 1 0-6h3V7Zm4 0v2h3a3 3 0 0 1 0 6h-3v2h3a5 5 0 0 0 0-10h-3Zm-6 4h8v2H8v-2Z', copy: 'M8 7V3h13v13h-4v5H3V7h5Zm2 0h7v7h2V5h-9v2Zm5 2H5v10h10V9Z', cut: 'M9.64 7.64a3.5 3.5 0 1 0-1.41 1.41L11.17 12l-2.94 2.95a3.5 3.5 0 1 0 1.41 1.41L12.59 13.4 18 18.81V16l-4-4 4-4V5.19l-5.41 5.41-2.95-2.96ZM6.5 8A1.5 1.5 0 1 1 6.5 5a1.5 1.5 0 0 1 0 3Zm0 11a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Z', save: 'M3 5h12v2H3V5Zm0 6h12v2H3v-2Zm0 6h8v2H3v-2Zm16-4v4h4v2h-4v4h-2v-4h-4v-2h4v-4h2Z', recovery: 'M12 4a8 8 0 1 1-7.75 10H6.4A6 6 0 1 0 8 8l2 2H3V3l2.1 2.1A8 8 0 0 1 12 2v2Zm-1 3h2v5.2l3.2 1.9-1 1.7-4.2-2.5V7Z', trash: 'M8 3h8l1 2h4v2H3V5h4l1-2Zm-2 6h12l-1 12H7L6 9Zm3 2 .5 8h2L11 11H9Zm4 0-.5 8h2l.5-8h-2Z', toggle: 'M3 4h4v4H3V4Zm7 0h11v2H10V4ZM3 10h4v4H3v-4Zm7 0h11v2H10v-2ZM3 16h4v4H3v-4Zm7 0h11v2H10v-2Z' };
+    const paths = { undo: 'M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62A7.96 7.96 0 0 1 12.5 10.5c3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8Z', history: 'M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21a9 9 0 0 0 0-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z', sync: 'M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46C19.54 15.03 20 13.57 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74C4.46 8.97 4 10.43 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z', summary: "M12 2 15 9l7 3-7 3-3 7-3-7-7-3 7-3 3-7Z", mixed: 'M3 3h18v18H3V3Zm2 2v14h14V5H5Zm2 6h10v2H7v-2Z', close: 'M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12 19 17.6 17.6 19 12 13.4 6.4 19 5 17.6 10.6 12 5 6.4Z', all: 'M3 3h18v18H3V3Zm2 2v14h14V5H5Zm2 6 3 3 7-7 1.4 1.4L10 16.8 5.6 12.4 7 11Z', clear: 'M3 3h18v18H3V3Zm2 2v14h14V5H5Z', link: 'M10 7H7a5 5 0 0 0 0 10h3v-2H7a3 3 0 0 1 0-6h3V7Zm4 0v2h3a3 3 0 0 1 0 6h-3v2h3a5 5 0 0 0 0-10h-3Zm-6 4h8v2H8v-2Z', copy: 'M8 7V3h13v13h-4v5H3V7h5Zm2 0h7v7h2V5h-9v2Zm5 2H5v10h10V9Z', cut: 'M9.64 7.64a3.5 3.5 0 1 0-1.41 1.41L11.17 12l-2.94 2.95a3.5 3.5 0 1 0 1.41 1.41L12.59 13.4 18 18.81V16l-4-4 4-4V5.19l-5.41 5.41-2.95-2.96ZM6.5 8A1.5 1.5 0 1 1 6.5 5a1.5 1.5 0 0 1 0 3Zm0 11a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Z', save: 'M3 5h12v2H3V5Zm0 6h12v2H3v-2Zm0 6h8v2H3v-2Zm16-4v4h4v2h-4v4h-2v-4h-4v-2h4v-4h2Z', recovery: 'M12 4a8 8 0 1 1-7.75 10H6.4A6 6 0 1 0 8 8l2 2H3V3l2.1 2.1A8 8 0 0 1 12 2v2Zm-1 3h2v5.2l3.2 1.9-1 1.7-4.2-2.5V7Z', trash: 'M8 3h8l1 2h4v2H3V5h4l1-2Zm-2 6h12l-1 12H7L6 9Zm3 2 .5 8h2L11 11H9Zm4 0-.5 8h2l.5-8h-2Z', toggle: 'M3 4h4v4H3V4Zm7 0h11v2H10V4ZM3 10h4v4H3v-4Zm7 0h11v2H10v-2ZM3 16h4v4H3v-4Zm7 0h11v2H10v-2Z' };
     return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[name]}"></path></svg>`;
   }
   function element(tag, text, className) { const node = document.createElement(tag); if (text) node.textContent = text; if (className) node.className = className; return node; }
@@ -638,7 +638,7 @@
   function buildMenu(entries = loadedRows()) {
     const exact = exactSelection(), reorderable = canReorder(entries);
     const queued = operationStatus.queue?.items?.length || 0, active = operationStatus.activeJob;
-    const signature = JSON.stringify([selected.size, exact, reorderable, entries.length, needsReload, working, snapshot?.complete, snapshot?.editable, snapshot?.canReorder, snapshot?.items.length, queued, active?.id, active?.phase, operationStatus.historyCount ?? operationStatus.history?.length ?? 0]);
+    const signature = JSON.stringify([selected.size, exact, reorderable, entries.length, needsReload, working, snapshot?.complete, snapshot?.editable, snapshot?.canReorder, snapshot?.items.length, queued, active?.id, active?.phase, operationStatus.historyCount ?? operationStatus.history?.length ?? 0, undoTarget()?.jobId]);
     // YouTube rerenders often. Keep menu buttons stable while a click is in progress.
     if (signature === menuSignature && menu.children.length) return;
     menuSignature = signature;
@@ -662,6 +662,8 @@
     add('cut', 'Cut selection', editReason || 'Move only after destination copies are verified', cutDialog, Boolean(editReason));
     add('toggle', 'Move in this playlist…', editReason || (!reorderable ? 'Open a playlist that supports reordering' : 'Move the selection to the top, bottom, or a custom position'), reorderDialog, !reorderable);
     add('all', selected.size ? 'Sort selected videos…' : 'Sort playlist…', selected.size ? `Order only the ${plural(selected.size, 'selected video')}` : 'Order the entire playlist by title, channel, or duration', sortDialog, needsReload || !snapshot?.complete || !snapshot?.editable || !snapshot?.canReorder || !snapshot?.items.length || Boolean(selected.size && !exact));
+    // Offered only while the last thing done here was a sort of this playlist.
+    if (undoTarget()) add('undo', 'Undo last sort…', 'Put the videos back in the order they had before the sort', () => undoSortDialog(), needsReload || !snapshot?.complete || !snapshot.editable || !snapshot.canReorder);
     divide();
     add('trash', 'Delete from playlist…', editReason || 'Review titles before permanent removal', () => deleteSelected(), Boolean(editReason), true);
     if (focusedText) menuButtons().find(node => node.textContent === focusedText)?.focus();
@@ -697,9 +699,33 @@
       const result = await headlessOrder('SORT', args, `Sorting ${plural(keys.length, 'video')}, longest first…`, 'Sorting…');
       if (navigationScope() !== capturedScope) return;
       if (result.stopped) notice('Sort stopped before finishing.', 'Review', recoveryDialog, true);
-      else refreshNotice('Playlist sorted, longest first. Refresh to see the new order.');
+      else notice('Playlist sorted, longest first. Refresh to see the new order.', 'Refresh', () => location.reload(), true, 'status', result.job?.plannedMoves ? { text: 'Undo', action: () => undoSortDialog({ jobId: result.job.id, playlistId: id }, current.fingerprint) } : null);
     } catch (error) { report(error); }
     finally { quickSortPending = false; updateWatchLaterControls(); }
+  }
+  function undoTarget() { const target = /** @type {any} */ (operationStatus).undoSort; return target?.playlistId && target.playlistId === playlistId() ? target : null; }
+  // Undo covers order only. The worker re-reads the playlist and refuses if its videos changed.
+  function undoSortDialog(target = undoTarget(), fingerprint = snapshot?.fingerprint) {
+    if (!target || target.playlistId !== playlistId()) throw new Error('There is no sort to undo on this playlist.');
+    const capturedScope = navigationScope(), body = dialog('Undo last sort?');
+    body.append(element('p', 'Videos go back to the order they had before the sort. Nothing is added or removed.'));
+    footer(body, 'Undo sort', async () => {
+      if (navigationScope() !== capturedScope) throw new Error('The playlist changed. Open it again to undo the sort.');
+      const args = { playlistId: target.playlistId, jobId: target.jobId, expectedFingerprint: fingerprint };
+      try {
+        if (enabled) return await operation('UNDO_SORT', args);
+        closeDialog();
+        const result = await headlessOrder('UNDO_SORT', args, 'Restoring the earlier order…', 'Restoring…');
+        if (navigationScope() !== capturedScope) return;
+        if (result.stopped) notice('Undo stopped before finishing.', 'Review', recoveryDialog, true);
+        else if (result.unchanged) announce('The playlist is already in that order.');
+        else refreshNotice('Earlier order restored. Refresh to see it.');
+      } catch (/** @type {any} */ error) {
+        // Why an undo is refused is the answer itself, so it is shown as it is, not behind Details.
+        if (!/after the sort|can be undone|undo its sort/.test(error?.message || '')) throw error;
+        closeDialog(); notice(error.message, null, null, true, 'error');
+      }
+    });
   }
   // Runs an order change while the toolbar is hidden. The notice stays up for the whole
   // run and, once the job is saved, shows how many moves are verified and offers Stop.
@@ -979,7 +1005,7 @@
       if (!enabled || navigationScope() !== operationScope) return result;
       const job = result.job;
       if (!result.stopped) deselect();
-      const affectsCurrent = (['REMOVE', 'FINISH_MOVE', 'REORDER', 'SORT'].includes(type) && job?.sourceId === playlistId()) || (['TRANSFER', 'PASTE'].includes(type) && args.targetId === playlistId());
+      const affectsCurrent = (['REMOVE', 'FINISH_MOVE', 'REORDER', 'SORT', 'UNDO_SORT'].includes(type) && job?.sourceId === playlistId()) || (['TRANSFER', 'PASTE'].includes(type) && args.targetId === playlistId());
       const destination = ['TRANSFER', 'PASTE', 'FINISH_MOVE'].includes(type) && job?.targetId && job.targetId !== playlistId() && !result.stopped && job.phase !== 'ready_to_remove';
       const doneText = type === 'FINISH_MOVE' ? `Moved to ${job?.targetBefore?.title || 'playlist'}.` : `Saved to ${job?.targetBefore?.title || 'playlist'}.`;
       // When this page can't update in place (Shorts grids), one notice offers both the destination and a refresh.
@@ -988,7 +1014,9 @@
         if (updated) notice(`Stopped. ${plural(job.removed?.length || job.reordered?.length || job.copied?.length || 0, 'change')} verified.`, 'Review', recoveryDialog, true);
       } else if (job?.phase === 'ready_to_remove') moveReview(job, savedFromCopy);
       else if (updated && destination) savedNotice(job, doneText);
-      else if (updated) announce(type === 'REMOVE' ? 'Videos deleted from playlist.' : type === 'FINISH_MOVE' ? 'Videos moved.' : ['REORDER', 'SORT'].includes(type) ? 'Playlist order updated.' : 'Videos saved.');
+      else if (updated && result.unchanged) announce('The playlist is already in that order.');
+      else if (updated && type === 'SORT' && job?.plannedMoves) notice('Playlist order updated.', 'Undo', () => undoSortDialog({ jobId: job.id, playlistId: job.sourceId }, job.fingerprint));
+      else if (updated) announce(type === 'REMOVE' ? 'Videos deleted from playlist.' : type === 'FINISH_MOVE' ? 'Videos moved.' : type === 'UNDO_SORT' ? 'Earlier order restored.' : ['REORDER', 'SORT'].includes(type) ? 'Playlist order updated.' : 'Videos saved.');
       return result;
     } finally { working = false; refreshStatus(); syncRows(); }
   }
@@ -1078,7 +1106,7 @@
     body.append(element('p', 'Your saved videos and playlist backups stay available when you close or reload YouTube.', 'note'));
     const render = (job, current = false) => {
       const card = element('div', '', 'saved'), items = job.items || [], actions = element('div', '', 'saved-actions');
-      card.append(element('strong', `${job.kind === 'move' ? 'Move' : job.kind === 'remove' ? 'Removal' : job.kind === 'sort' ? 'Sort' : job.kind === 'reorder' ? 'Reorder' : 'Copy'} · ${plural(items.length, 'video')}`));
+      card.append(element('strong', `${job.kind === 'move' ? 'Move' : job.kind === 'remove' ? 'Removal' : job.kind === 'sort' ? 'Sort' : job.restores ? 'Undo sort' : job.kind === 'reorder' ? 'Reorder' : 'Copy'} · ${plural(items.length, 'video')}`));
       card.append(element('small', `Started ${new Date(job.createdAt || job.savedAt || Date.now()).toLocaleString()}`));
       if (job.targetId) card.append(element('small', `Destination: ${job.targetBefore?.title || job.targetId}`));
       card.append(element('small', current ? job.phase === 'ready_to_remove' ? 'Copies verified. Originals kept.' : status.busy ? 'A step is running.' : 'Stopped before completion. Review the saved videos.' : `Saved ${new Date(job.createdAt || job.savedAt || Date.now()).toLocaleString()}`));
@@ -1202,9 +1230,9 @@
   chrome.storage?.onChanged?.addListener((changes, area) => {
     if (area !== 'local') return;
     if (changes.wlSyncInProgress) { flyoutCache.delete('watchLater'); watchLaterBusy = Boolean(changes.wlSyncInProgress.newValue); updateWatchLaterControls(); }
-    if (!changes.activeJob && !changes.queue && !changes.history && !changes.historyCount) return;
+    if (!changes.activeJob && !changes.queue && !changes.history && !changes.historyCount && !changes.undoSort) return;
     statusRevision++;
-    for (const key of ['activeJob', 'queue']) if (changes[key]) operationStatus[key] = changes[key].newValue || null;
+    for (const key of ['activeJob', 'queue', 'undoSort']) if (changes[key]) operationStatus[key] = changes[key].newValue || null;
     if (changes.historyCount) operationStatus.historyCount = /** @type {number | undefined} */ (changes.historyCount.newValue);
     else if (changes.history) operationStatus.historyCount = /** @type {any[] | undefined} */ (changes.history.newValue)?.length || 0;
     update(); headlessProgress();

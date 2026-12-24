@@ -136,3 +136,18 @@ test('clearing history deletes archived backups and stray payloads, keeping the 
   assert.deepEqual(storage.data.watchLaterSources, [{ id: 'PLabcdefghij1' }]);
   assert.deepEqual(await store.clearHistory(storage), { cleared: 0 });
 });
+test('the undo offer is written with the archive it belongs to and follows the newest record only', async () => {
+  const storage = memory(), sort = { ...job('sort-1'), kind: 'sort', sourceId: 'WL', plannedMoves: 3, phase: 'completed' };
+  await archiveJob(storage, sort);
+  // One write holds the history and the offer, so they cannot disagree after a restart.
+  assert.deepEqual(storage.writes.at(-1).undoSort, { jobId: 'sort-1', playlistId: 'WL' });
+  assert.equal(storage.writes.at(-1).history[0].id, 'sort-1');
+  await archiveJob(storage, { ...job('copy-1'), phase: 'completed' });
+  assert.equal(storage.data.undoSort, null); assert.equal(storage.data.history[1].id, 'sort-1');
+  await archiveJob(storage, { ...job('sort-2'), kind: 'sort', sourceId: 'WL', plannedMoves: 0, phase: 'completed' });
+  assert.equal(storage.data.undoSort, null);
+  await archiveJob(storage, { ...job('sort-3'), kind: 'sort', sourceId: 'PLother', plannedMoves: 1, phase: 'stopped' });
+  assert.deepEqual(storage.data.undoSort, { jobId: 'sort-3', playlistId: 'PLother' });
+  await store.clearHistory(storage);
+  assert.equal(storage.data.undoSort, null);
+});

@@ -2,9 +2,9 @@ import { sendToNotebookLM } from './notebooklm.js';
 import { runWatchLaterSync, watchLaterStatus } from './watch-later-worker.js';
 import { youtubeCommand } from './youtube-api.js';
 import { youtubeRefresh } from './youtube-view.js';
-import { saveJob, archiveJob, hydrateJobs, clearHistory, STORAGE_FULL } from './job-store.js';
+import { saveJob, archiveJob, hydrateJobs, clearHistory, undoable, STORAGE_FULL } from './job-store.js';
 import { measure, newTimings } from './timings.js';
-import { assertAccount, exactItems, copyItems, addedCounts, removeItems, assertCopied, counts, reorderPlan, sortPlan, reorderItems } from './operations.js';
+import { assertAccount, exactItems, copyItems, addedCounts, removeItems, assertCopied, counts, reorderPlan, sortPlan, orderPlan, reorderItems } from './operations.js';
 
 let busy = false;
 /** @type {{ jobId: string | null, stopRequested: boolean } | null} */
@@ -106,7 +106,7 @@ async function run(message) {
       const [activeJob, ...history] = await hydrateJobs(chrome.storage.local, [stored.activeJob, ...(stored.history || [])]);
       return { ...stored, activeJob, history, busy };
     }
-    const stored = await chrome.storage.local.get(['activeJob', 'queue', 'historyCount']);
+    const stored = await chrome.storage.local.get(['activeJob', 'queue', 'historyCount', 'undoSort']);
     const summary = job => {
       if (!job) return job;
       const { sourceBefore, targetBefore, removalBefore, desiredIds, ...rest } = job;
@@ -115,7 +115,7 @@ async function run(message) {
     };
     [stored.activeJob] = await hydrateJobs(chrome.storage.local, [stored.activeJob], ['items']);
     const historyCount = stored.historyCount ?? /** @type {Record<string, any>} */ (await chrome.storage.local.get('history')).history?.length ?? 0;
-    return { activeJob: summary(stored.activeJob), queue: summary(stored.queue), historyCount, busy };
+    return { activeJob: summary(stored.activeJob), queue: summary(stored.queue), historyCount, undoSort: stored.undoSort || null, busy };
   }
   if (message.type === 'QUEUE') {
     const source = await read(message.tabId, message.playlistId, undefined, message.expectedFingerprint);
@@ -202,6 +202,34 @@ async function run(message) {
     // independently reviewed delete starts; never bypass an unfinished move.
     const archiveStoppedCopy = message.type === 'REMOVE' && activeJob?.kind === 'copy' && activeJob.phase === 'interrupted';
     if (activeJob && !archiveStoppedCopy) throw new Error('Review or stop the saved operation before starting another.');
+    if (message.type === 'UNDO_SORT') {
+      // Order only. The earlier sort's backup supplies the order to return to and nothing
+      // else: the job is an ordinary reorder planned from a fresh read of the playlist.
+      const { history = [] } = /** @type {Record<string, any>} */ (await chrome.storage.local.get('history'));
+      const last = history[0];
+      if (!message.jobId || last?.id !== message.jobId || !undoable(last)) throw new Error('Only the most recent sort can be undone, and something else has run since.');
+      if (last.sourceId !== message.playlistId) throw new Error('Open the sorted playlist to undo its sort.');
+      if (message.expectedFingerprint !== last.fingerprint) throw new Error('The YouTube account changed. Operation stopped.');
+      const [sort] = await hydrateJobs(chrome.storage.local, [last], ['sourceBefore']);
+      if (!Array.isArray(sort.sourceBefore?.items)) throw new Error('A saved operation backup is missing. No changes were made.');
+      const source = await read(message.tabId, last.sourceId, undefined, last.fingerprint, timings);
+      assertAccount(source, last.fingerprint);
+      if (!source.editable) throw new Error('The source playlist is not editable.');
+      if (!source.canReorder) throw new Error('YouTube does not allow this playlist to be reordered.');
+      // Same entries, same videos, or no undo: an order for a different set would be a guess.
+      const earlier = new Map(sort.sourceBefore.items.map(item => [item.setVideoId, item.videoId]));
+      if (source.items.length !== earlier.size || source.items.some(item => earlier.get(item.setVideoId) !== item.videoId)) throw new Error('Videos were added to or removed from this playlist after the sort. The earlier order cannot be restored.');
+      const plan = orderPlan(source, sort.sourceBefore.items.map(item => item.setVideoId));
+      if (!plan.actions.length) return { unchanged: true };
+      const moving = new Set(plan.actions.map(action => action.setVideoId));
+      job = { id: crypto.randomUUID(), kind: 'reorder', restores: last.id, sourceId: last.sourceId, fingerprint: source.fingerprint, sourceBefore: source, items: structuredClone(source.items.filter(item => moving.has(item.setVideoId))), copied: [], removed: [], intent: null, phase: 'reordering', createdAt: Date.now(), timings };
+      running.jobId = job.id;
+      await save(job);
+      await reorderItems(job, plan, makeIO(message.tabId, job));
+      job.phase = 'completed';
+      await archive(job);
+      return { job };
+    }
     if (!['PASTE', 'TRANSFER', 'REMOVE', 'SORT', 'REORDER'].includes(message.type)) throw new Error('Unsupported command.');
     if (message.type === 'TRANSFER' && message.pickerVideoId !== undefined && !validVideo(message.pickerVideoId)) throw new Error('Invalid video ID for playlist lookup.');
     const pasted = message.type === 'PASTE';
@@ -346,7 +374,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     return true;
   }
   // Sender identity determines the tab; webpage data cannot redirect an operation.
-  const allowed = ['STOP', 'PERFORMANCE', 'SYNC_VIEW', 'READ', 'PLAYLISTS', 'PEEK', 'PLAYLIST_PEEK', 'STATUS', 'QUEUE', 'QUEUE_LINKS', 'DISMISS', 'CLEAR_HISTORY', 'FINISH_MOVE', 'CHECK_OPERATION', 'PASTE', 'TRANSFER', 'REMOVE', 'SORT', 'REORDER'];
+  const allowed = ['STOP', 'PERFORMANCE', 'SYNC_VIEW', 'READ', 'PLAYLISTS', 'PEEK', 'PLAYLIST_PEEK', 'STATUS', 'QUEUE', 'QUEUE_LINKS', 'DISMISS', 'CLEAR_HISTORY', 'FINISH_MOVE', 'CHECK_OPERATION', 'PASTE', 'TRANSFER', 'REMOVE', 'SORT', 'UNDO_SORT', 'REORDER'];
   if (!message || !allowed.includes(message.type)) { respond({ ok: false, error: 'Unsupported action.' }); return; }
   // Chrome reports a full extension store as a quota error; say what to do about it.
   const explain = error => /quota[^.]*exceeded|QUOTA_BYTES/i.test(error.message || '') ? STORAGE_FULL : error.message;

@@ -595,6 +595,156 @@ test('stop during a sort lets the batch in flight finish and be verified, then l
     assert.equal(mutationRequests.length, 1);
   } finally { release(); chrome.scripting.executeScript = original; }
 });
+// Undo last sort. `sorted()` leaves a finished whole-playlist sort in history.
+const titled = count => Array.from({ length: count }, (_, i) => ({ ...item, videoId: `v${String(i).padStart(10, '0')}`, title: `Title ${String(i).padStart(3, '0')}`, setVideoId: `entry-${i}` }));
+const order = () => playlists.WL.items.map(entry => entry.setVideoId);
+async function sorted(count = 60) {
+  reset(); playlists.WL.items = titled(count);
+  const before = order();
+  const result = await send({ type: 'SORT', playlistId: 'WL', keys: before, expectedOrder: before, expectedFingerprint: fingerprints, sortBy: 'title', descending: true });
+  assert.equal(result.ok, true, result.error); assert.deepEqual(order(), [...before].reverse());
+  edits = []; mutationRequests = []; reads = [];
+  return { before, sortId: result.job.id };
+}
+const undo = (sortId, extra = {}) => send({ type: 'UNDO_SORT', playlistId: 'WL', jobId: sortId, expectedFingerprint: fingerprints, ...extra });
+function untouched(history) { assert.equal(edits.length, 0); assert.equal(mutationRequests.length, 0); assert.equal(data.activeJob, null); assert.equal(data.history.length, history); }
+test('undo last sort restores the earlier order as an ordinary journaled reorder', async () => {
+  const { before, sortId } = await sorted(60);
+  assert.deepEqual(data.undoSort, { jobId: sortId, playlistId: 'WL' });
+  assert.deepEqual((await send({ type: 'STATUS' })).undoSort, { jobId: sortId, playlistId: 'WL' });
+  // Every edit must find its batch already journaled, exactly like a sort.
+  const original = chrome.scripting.executeScript, journal = [];
+  chrome.scripting.executeScript = async input => {
+    if (input.args[0].type === 'edit') journal.push({ kind: data.activeJob?.kind, phase: data.activeJob?.phase, intent: data.activeJob?.intent?.kind, size: data.activeJob?.intent?.batchSize, sent: input.args[0].actions.length, account: input.args[0].expectedFingerprint });
+    return original(input);
+  };
+  let result;
+  try { result = await undo(sortId); } finally { chrome.scripting.executeScript = original; }
+  assert.equal(result.ok, true, result.error);
+  assert.deepEqual(order(), before);
+  assert.deepEqual(journal, [{ kind: 'reorder', phase: 'reordering', intent: 'reorder_batch', size: 50, sent: 50, account: fingerprints }, { kind: 'reorder', phase: 'reordering', intent: 'reorder_batch', size: 9, sent: 9, account: fingerprints }]);
+  assert.ok(edits.every(edit => edit.action.action === 'ACTION_MOVE_VIDEO_AFTER')); assert.equal(edits.length, 59);
+  // One fresh read to plan from, then one verification read per batch.
+  assert.equal(reads.length, 3); assert.ok(reads.every(read => read.playlistId === 'WL'));
+  assert.equal(result.job.kind, 'reorder'); assert.equal(result.job.phase, 'completed'); assert.equal(result.job.restores, sortId);
+  assert.equal(data.activeJob, null); assert.equal(data.history.length, 2);
+  assert.equal(data.history[0].restores, sortId); assert.equal(data.history[1].id, sortId);
+  // Its own backup is the sorted order it started from, so nothing is lost by undoing.
+  assert.deepEqual(payload(data.history[0], 'sourceBefore').items.map(entry => entry.setVideoId), [...before].reverse());
+  // An undo is not itself a sort: there is nothing further to undo.
+  assert.equal(data.undoSort, null); assert.equal((await send({ type: 'STATUS' })).undoSort, null);
+  const again = await undo(sortId);
+  assert.equal(again.ok, false); assert.match(again.error, /most recent/); assert.equal(edits.length, 59);
+});
+for (const change of ['added', 'removed', 'replaced']) test(`undo last sort refuses when a video was ${change} after the sort`, async () => {
+  const { sortId } = await sorted(12);
+  if (change === 'added') playlists.WL.items.push({ ...item, videoId: 'zzzzzzzzzzz', setVideoId: 'entry-new' });
+  if (change === 'removed') playlists.WL.items.splice(3, 1);
+  if (change === 'replaced') playlists.WL.items[3] = { ...playlists.WL.items[3], setVideoId: 'entry-other' };
+  const current = order();
+  const result = await undo(sortId);
+  assert.equal(result.ok, false); assert.match(result.error, /added to or removed from this playlist after the sort/);
+  assert.deepEqual(order(), current); untouched(1);
+  // The sort stays undoable in principle; nothing was consumed by the refusal.
+  assert.deepEqual(data.undoSort, { jobId: sortId, playlistId: 'WL' });
+});
+test('undo last sort checks the account on the request and on the fresh read', async () => {
+  const { sortId } = await sorted(12);
+  const stale = await undo(sortId, { expectedFingerprint: 'account-b' });
+  assert.equal(stale.ok, false); assert.match(stale.error, /account changed/); assert.equal(reads.length, 0); untouched(1);
+  const missing = await undo(sortId, { expectedFingerprint: undefined });
+  assert.equal(missing.ok, false); assert.match(missing.error, /account changed/); untouched(1);
+  fingerprints = 'account-b';
+  const switched = await send({ type: 'UNDO_SORT', playlistId: 'WL', jobId: sortId, expectedFingerprint: 'account-a' });
+  assert.equal(switched.ok, false); assert.match(switched.error, /account changed/); untouched(1);
+});
+test('undo last sort applies only to the most recent operation, on its own playlist', async () => {
+  const { sortId } = await sorted(12);
+  for (const [extra, pattern] of [[{ jobId: undefined }, /most recent/], [{ jobId: 'unknown' }, /most recent/], [{ playlistId: 'PLtarget' }, /Open the sorted playlist/]]) {
+    const result = await undo(sortId, extra);
+    assert.equal(result.ok, false); assert.match(result.error, pattern); assert.equal(reads.length, 0); untouched(1);
+  }
+  for (const flag of ['editable', 'canReorder']) {
+    playlists.WL[flag] = false;
+    const result = await undo(sortId);
+    assert.equal(result.ok, false); untouched(1);
+    playlists.WL[flag] = true;
+  }
+  // Anything else the extension does afterwards ends the offer.
+  const copied = await send({ type: 'TRANSFER', playlistId: 'WL', keys: ['entry-0'], expectedFingerprint: fingerprints, targetId: 'PLtarget' });
+  assert.equal(copied.ok, true, copied.error); assert.equal(data.undoSort, null);
+  const sent = mutationRequests.length, sortedOrder = order();
+  const late = await undo(sortId);
+  assert.equal(late.ok, false); assert.match(late.error, /most recent/);
+  assert.equal(mutationRequests.length, sent); assert.deepEqual(order(), sortedOrder);
+});
+test('undo last sort makes no job when the earlier order is already back, and none without its backup', async () => {
+  const { before, sortId } = await sorted(12);
+  const byId = new Map(playlists.WL.items.map(entry => [entry.setVideoId, entry]));
+  playlists.WL.items = before.map(id => byId.get(id));
+  const same = await undo(sortId);
+  assert.equal(same.ok, true, same.error); assert.equal(same.unchanged, true); assert.equal(same.job, undefined); untouched(1);
+  playlists.WL.items.reverse();
+  delete data[data.history[0].payloadRefs.sourceBefore];
+  const lost = await undo(sortId);
+  assert.equal(lost.ok, false); assert.match(lost.error, /backup is missing/); untouched(1);
+  // A record that never had a separate backup and carries no order either is refused the same way.
+  delete data.history[0].payloadRefs.sourceBefore;
+  const bare = await undo(sortId);
+  assert.equal(bare.ok, false); assert.match(bare.error, /backup is missing/); untouched(1);
+});
+test('a sort that moved nothing leaves nothing to undo, and clearing history withdraws the offer', async () => {
+  reset(); playlists.WL.items = titled(5);
+  const keys = order();
+  const noop = await send({ type: 'SORT', playlistId: 'WL', keys, expectedFingerprint: fingerprints, sortBy: 'title', descending: false });
+  assert.equal(noop.ok, true, noop.error); assert.equal(edits.length, 0); assert.equal(data.undoSort, null);
+  const refused = await undo(noop.job.id);
+  assert.equal(refused.ok, false); assert.match(refused.error, /most recent/);
+  const { sortId } = await sorted(5);
+  assert.equal(data.undoSort.jobId, sortId);
+  assert.equal((await send({ type: 'CLEAR_HISTORY' })).ok, true);
+  assert.equal(data.undoSort, null);
+  const gone = await undo(sortId);
+  assert.equal(gone.ok, false); assert.match(gone.error, /most recent/); assert.equal(edits.length, 0);
+});
+test('undo last sort also returns a stopped sort to where it started, and can itself be stopped between batches', async () => {
+  reset(); playlists.WL.items = titled(120);
+  const before = order(), original = chrome.scripting.executeScript;
+  // Stop the sort while its first batch is in flight, then close the stopped job.
+  let stopped = false;
+  chrome.scripting.executeScript = async input => {
+    if (input.args[0].type === 'edit' && !stopped) { stopped = true; await send({ type: 'STOP', jobId: data.activeJob.id }); }
+    return original(input);
+  };
+  let sort;
+  try { sort = await send({ type: 'SORT', playlistId: 'WL', keys: before, expectedOrder: before, expectedFingerprint: fingerprints, sortBy: 'title', descending: true }); }
+  finally { chrome.scripting.executeScript = original; }
+  assert.equal(sort.stopped, true); assert.equal(data.activeJob.reordered.length, 50); assert.notDeepEqual(order(), before);
+  assert.equal(data.undoSort, undefined);
+  // A job waiting for review blocks an undo like any other edit.
+  const waiting = await undo(sort.job.id);
+  assert.equal(waiting.ok, false); assert.match(waiting.error, /Review or stop the saved operation/); assert.equal(mutationRequests.length, 1);
+  await send({ type: 'DISMISS', jobId: sort.job.id });
+  assert.deepEqual(data.undoSort, { jobId: sort.job.id, playlistId: 'WL' });
+  // Stop the undo the same way: its in-flight batch is verified and the job waits for review.
+  edits = []; mutationRequests = []; stopped = false;
+  chrome.scripting.executeScript = async input => {
+    if (input.args[0].type === 'edit' && !stopped) { stopped = true; assert.equal((await send({ type: 'STOP', jobId: data.activeJob.id })).ok, true); }
+    return original(input);
+  };
+  let halted;
+  try {
+    // Reverse first so the way back needs more than one batch.
+    playlists.WL.items.reverse();
+    halted = await undo(sort.job.id);
+  } finally { chrome.scripting.executeScript = original; }
+  assert.equal(halted.ok, true, halted.error); assert.equal(halted.stopped, true); assert.equal(mutationRequests.length, 1);
+  assert.equal(data.activeJob.kind, 'reorder'); assert.equal(data.activeJob.phase, 'stopped'); assert.equal(data.activeJob.intent, null);
+  assert.equal(data.activeJob.reordered.length, 50);
+  assert.deepEqual(order().sort(), [...before].sort());
+  await send({ type: 'DISMISS', jobId: data.activeJob.id });
+  assert.equal(data.undoSort, null);
+});
 test('performance stores bounded measured stages without playlist contents', async () => {
   reset();
   await send({ type: 'TRANSFER', playlistId: 'WL', keys: ['one'], expectedFingerprint: fingerprints, targetId: 'PLtarget' });

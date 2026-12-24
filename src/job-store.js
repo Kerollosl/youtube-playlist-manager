@@ -53,6 +53,9 @@ async function recordBytes(storage, record, writes) {
   const values = await storage.get(saved);
   return total + saved.reduce((sum, key) => sum + key.length + size(values[key] ?? null), 0);
 }
+// Only the newest archived operation can be undone, and only a sort that set out to
+// move something. Stored beside history so routine status never loads the records.
+export const undoable = record => record?.kind === 'sort' && record.plannedMoves > 0 ? { jobId: record.id, playlistId: record.sourceId } : null;
 export async function archiveJob(storage, job, clearCut) {
   const { history = [], queue } = await storage.get(['history', 'queue']);
   const { record, writes, refs } = packJob(job);
@@ -66,7 +69,7 @@ export async function archiveJob(storage, job, clearCut) {
     while (kept < next.length && total + sizes[kept] <= HISTORY_BYTES) total += sizes[kept++];
     next = next.slice(0, kept);
   } catch {}
-  await storage.set({ ...writes, history: next, historyCount: next.length, activeJob: null, ...(clearCut ? { queue: null } : {}) });
+  await storage.set({ ...writes, history: next, historyCount: next.length, undoSort: undoable(record), activeJob: null, ...(clearCut ? { queue: null } : {}) });
   job.payloadRefs = refs;
   const retained = new Set([...next, ...(!clearCut && queue ? [queue] : [])].flatMap(entry => Object.values(entry.payloadRefs || {})));
   const expired = [...new Set(history.flatMap(entry => Object.values(entry.payloadRefs || {})))].filter(key => !retained.has(key));
@@ -79,7 +82,7 @@ export async function archiveJob(storage, job, clearCut) {
 export async function clearHistory(storage) {
   const { history = [], activeJob, queue } = await storage.get(['history', 'activeJob', 'queue']);
   const retained = new Set([activeJob, queue].flatMap(entry => Object.values(entry?.payloadRefs || {})));
-  await storage.set({ history: [], historyCount: 0 });
+  await storage.set({ history: [], historyCount: 0, undoSort: null });
   let keys = history.flatMap(entry => Object.values(entry.payloadRefs || {}));
   try { keys = keys.concat(storage.getKeys ? await storage.getKeys() : Object.keys(await storage.get(null))); } catch {}
   const expired = [...new Set(keys)].filter(key => key.startsWith('job-payload:') && !retained.has(key));
