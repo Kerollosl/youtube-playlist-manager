@@ -202,12 +202,20 @@ export function addVideoInPage(videoId, expectedFingerprint) {
         return { ok: false, status: 403, error: 'YouTube account changed. Sync stopped before adding.' };
       }
       const authorization = await IT.sapisidHashHeader(sapisid);
-      const response = await IT.fetchWithBackoff(IT.endpointUrl(get, 'browse/edit_playlist'), {
-        method: 'POST',
-        credentials: 'include',
-        headers: IT.buildHeaders({ get, context, authorization, accountIndex, delegated }),
-        body: JSON.stringify({ context, actions: [{ action: 'ACTION_ADD_VIDEO', addedVideoId: videoId }], playlistId: 'WL' })
-      });
+      let response;
+      try {
+        // The same 25 s per attempt as every other playlist edit. A 429 was not processed and is
+        // waited out; an attempt that times out or breaks off is never sent again.
+        response = await IT.fetchWithBackoff(IT.endpointUrl(get, 'browse/edit_playlist'), {
+          method: 'POST',
+          credentials: 'include',
+          headers: IT.buildHeaders({ get, context, authorization, accountIndex, delegated }),
+          body: JSON.stringify({ context, actions: [{ action: 'ACTION_ADD_VIDEO', addedVideoId: videoId }], playlistId: 'WL' })
+        }, { timeoutMs: 25000 });
+      } catch (/** @type {any} */ err) {
+        // The request left and no answer came back: YouTube may or may not have added the video.
+        return { ok: false, status: 0, unknown: true, error: err?.name === 'AbortError' ? 'no answer from YouTube in 25 seconds' : err?.message || 'the request was interrupted' };
+      }
       // A 200 is NOT proof of success: innertube answers 200 with an error payload.
       let data = /** @type {any} */ (null);
       try { data = await response.json(); } catch { /* non-JSON body: fall back to HTTP status */ }
@@ -409,7 +417,7 @@ export function createSync(deps) {
 
     // Phase 2: adds run inside a YouTube tab; acquire one only when there is work.
     let added = 0, errors = 0, aborted = false, verified = /** @type {{ landed: number, attempted: number } | null} */ (null), verificationFailed = false;
-    const attempted = [];
+    const attempted = [], unsettled = /** @type {any[]} */ ([]);
     const { tabId, created } = await deps.ensureTab();
     try {
       // Read Watch Later BEFORE adding: skip what is already there, repair the record.
@@ -455,6 +463,10 @@ export function createSync(deps) {
             // Persist after each confirmed add: a worker can be terminated mid-run.
             addedIds.add(video.videoId);
             await saveAdded(addedIds);
+          } else if (result.unknown) {
+            // Not a failure yet, and never sent again in this run: the read below settles it.
+            await appendLog(`No answer adding "${video.title}" (${result.error}). Checking Watch Later before deciding.`, 'warn');
+            unsettled.push(video);
           } else if (result.status === 401 || result.status === 403) {
             await appendLog(`Auth error (${result.status}) adding "${video.title}" - session may have expired. Stopping remaining adds.`, 'error');
             errors++;
@@ -465,30 +477,45 @@ export function createSync(deps) {
             errors++;
           }
         } catch (/** @type {any} */ err) {
-          await appendLog(`Network error adding "${video.title}": ${err.message}. Skipping.`, 'error');
-          errors++;
+          // The page may have sent the request before the call broke off.
+          await appendLog(`No answer adding "${video.title}" (${err.message}). Checking Watch Later before deciding.`, 'warn');
+          unsettled.push(video);
         }
         if (i < newVideos.length - 1 && !aborted) await deps.pause();
       }
 
       // Read Watch Later AFTER adding so the summary reports what YouTube holds.
-      if (added > 0) {
+      if (added > 0 || unsettled.length) {
         const after = await deps.readWatchLater(tabId);
         if (after.ok && after.fingerprint === before.fingerprint) {
           const present = new Set(after.ids);
+          // An add that got no answer is settled by what Watch Later holds now.
+          for (const video of unsettled.filter(video => present.has(video.videoId))) {
+            await appendLog(`Added: "${video.title}" (found in Watch Later)`, 'success');
+            added++;
+            attempted.push(video.videoId);
+            addedIds.add(video.videoId);
+            await saveAdded(addedIds);
+          }
+          const missing = unsettled.filter(video => !present.has(video.videoId));
+          if (missing.length) {
+            errors += missing.length;
+            await appendLog(`${missing.length} add(s) got no answer and are not in Watch Later. They are retried next time.`, 'error');
+          }
           const landed = attempted.filter(id => present.has(id));
           verified = { landed: landed.length, attempted: attempted.length };
           if (landed.length < attempted.length) {
             for (const id of attempted.filter(id => !present.has(id))) addedIds.delete(id);
             await saveAdded(addedIds);
             await appendLog(`Verification: only ${landed.length} of ${attempted.length} are actually in Watch Later. The rest were un-recorded and will be retried.`, 'error');
-          } else {
+          } else if (landed.length) {
             await appendLog(`Verified all ${landed.length} in Watch Later.`, 'success');
           }
         } else {
           verificationFailed = true;
           errors++;
-          await appendLog(`Could not verify the additions (${after.error || 'YouTube account changed'}). Last sync time is unchanged; recorded additions are kept to avoid replaying them.`, 'error');
+          const open = unsettled.length ? ` ${unsettled.length} add(s) that got no answer are not recorded and are checked again next time.` : '';
+          await appendLog(`Could not verify the additions (${after.error || 'YouTube account changed'}). Last sync time is unchanged; recorded additions are kept to avoid replaying them.${open}`, 'error');
         }
       }
     } finally {

@@ -54,7 +54,7 @@ const sync = createSync({
   ensureTab: ensureYouTubeTab,
   closeTab: tabId => chrome.tabs.remove(tabId),
   readWatchLater: tabId => readWatchLater(command => inPage(tabId, youtubeCommand, [command])),
-  addVideo: async (tabId, videoId, fingerprint) => (await inPage(tabId, addVideoInPage, [videoId, fingerprint])) ?? { ok: false, status: 0, error: 'No result from page.' },
+  addVideo: async (tabId, videoId, fingerprint) => (await inPage(tabId, addVideoInPage, [videoId, fingerprint])) ?? { ok: false, status: 0, unknown: true, error: 'No result from page.' },
   now: () => Date.now(),
   pause: () => sleep(MIN_DELAY_MS + Math.random() * (MAX_DELAY_MS - MIN_DELAY_MS)),
   emit: message => { chrome.runtime.sendMessage(message).catch(() => {}); }

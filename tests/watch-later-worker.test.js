@@ -159,3 +159,25 @@ test('sync reads Watch Later through the playlist reader and refuses to add on a
   assert.deepEqual(data[KEYS.added], ['abcdefghijk']);
   assert.ok(data[KEYS.lastSync] > 0);
 });
+
+test('an add whose page call returns nothing is settled by reading Watch Later, not sent twice', async t => {
+  const calls = [];
+  let read = { ok: true, complete: true, fingerprint: 'f'.repeat(64), items: [] };
+  const saved = chrome.scripting, savedData = { ...data };
+  t.after(() => { chrome.scripting = saved; globalThis.fetch = realFetch; for (const key of Object.keys(data)) delete data[key]; Object.assign(data, savedData); });
+  chrome.scripting = { executeScript: async request => {
+    if (request.files) return [];
+    calls.push(request.func.name);
+    if (request.func.name === 'youtubeCommand') return [{ result: read }];
+    // The page navigated while the request was out: Chrome has no result, but YouTube added the video.
+    read = { ...read, items: [{ videoId: request.args[0] }] };
+    return [{ result: null }];
+  } };
+  for (const key of [KEYS.added, KEYS.lastSync, KEYS.behind, KEYS.fingerprint]) delete data[key];
+  data[KEYS.sources] = [{ id: 'PLabcdefghij1' }];
+  globalThis.fetch = async () => ({ ok: true, text: async () => FEED });
+  const done = await runWatchLaterSync();
+  assert.deepEqual([done.added, done.errors], [1, 0]);
+  assert.deepEqual(calls, ['youtubeCommand', 'addVideoInPage', 'youtubeCommand']);
+  assert.deepEqual(data[KEYS.added], ['abcdefghijk']);
+});

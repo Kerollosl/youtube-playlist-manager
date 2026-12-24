@@ -263,6 +263,132 @@ test('page-side adds reject missing or switched accounts before POST', async () 
   assert.equal(posts, 0);
 });
 
+// The add as it runs in the page, on the real helper, with a clock the test turns by hand.
+function addPage(answers) {
+  const timers = [], posts = [];
+  const config = { INNERTUBE_CONTEXT: { client: { clientName: 'WEB', clientVersion: '2.x' } }, SESSION_INDEX: 0, DATASYNC_ID: 'acct', LOGGED_IN: true };
+  const sandbox = { location: { origin: 'https://www.youtube.com' }, window: { ytcfg: { get: k => config[k] } }, document: { cookie: 'SAPISID=secret' },
+    crypto: webcrypto, TextEncoder, URL, AbortController, clearTimeout: () => {},
+    setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+    fetch: (url, init) => {
+      posts.push({ body: JSON.parse(init.body), signal: init.signal });
+      const next = answers.shift();
+      if (next === 'silence') return new Promise((_, reject) => init.signal?.addEventListener('abort', () => reject(Object.assign(new Error('This operation was aborted'), { name: 'AbortError' }))));
+      if (next instanceof Error) return Promise.reject(next);
+      return Promise.resolve({ ok: next.status === 200, status: next.status, headers: { get: () => null }, json: async () => next.body ?? {} });
+    } };
+  vm.createContext(sandbox);
+  vm.runInContext(INNERTUBE, sandbox);
+  const add = vm.runInContext(`(${addVideoInPage.toString()})`, sandbox);
+  const fingerprint = vm.runInContext('YTInnertube.accountFingerprint(name => window.ytcfg.get(name))', sandbox);
+  // Lets the page run until it has got as far as the test expects (or two seconds have passed).
+  const until = async reached => { for (let turn = 0; turn < 400 && !reached(); turn++) await new Promise(resolve => setTimeout(resolve, 5)); };
+  return { add: async id => add(id, await fingerprint), posts, timers, until };
+}
+
+test('an add gets 25 seconds per attempt; one that gets no answer is unknown and is not sent again', async () => {
+  // Results come from the page's own realm; compare them as plain data.
+  const plain = value => JSON.parse(JSON.stringify(value));
+  const quiet = addPage(['silence']);
+  let answer = null;
+  quiet.add('abcdefghijk').then(result => { answer = result; });
+  await quiet.until(() => quiet.posts.length);
+  assert.equal(quiet.posts.length, 1);
+  assert.deepEqual(quiet.timers.map(timer => timer.ms), [25000]);
+  assert.equal(answer, null);
+  quiet.timers[0].fn();
+  await quiet.until(() => answer);
+  assert.deepEqual(plain(answer), { ok: false, status: 0, unknown: true, error: 'no answer from YouTube in 25 seconds' });
+  assert.equal(quiet.posts.length, 1);
+  // A connection that breaks off is as unknown as one that stays silent.
+  const broken = addPage([new TypeError('Failed to fetch')]);
+  assert.deepEqual(plain(await broken.add('abcdefghijk')), { ok: false, status: 0, unknown: true, error: 'Failed to fetch' });
+  assert.equal(broken.posts.length, 1);
+  // A 429 was not processed, so it is waited out; the attempt after it has its own 25 seconds.
+  const limited = addPage([{ status: 429 }, 'silence']);
+  answer = null;
+  limited.add('abcdefghijk').then(result => { answer = result; });
+  await limited.until(() => limited.timers.length === 2);
+  assert.deepEqual(limited.timers.map(timer => timer.ms), [25000, 1000]);
+  limited.timers[1].fn();
+  await limited.until(() => limited.posts.length === 2);
+  assert.deepEqual([limited.posts.length, limited.timers.map(timer => timer.ms), answer], [2, [25000, 1000, 25000], null]);
+  limited.timers[2].fn();
+  await limited.until(() => answer);
+  assert.equal(answer.unknown, true);
+  assert.equal(limited.posts.length, 2);
+  // An answer, good or bad, is a known outcome.
+  const fine = addPage([{ status: 200, body: { status: 'STATUS_SUCCEEDED' } }]);
+  assert.deepEqual(plain(await fine.add('abcdefghijk')), { ok: true, status: 200 });
+  assert.ok(fine.posts[0].signal, 'the request can be timed out');
+  const refused = addPage([{ status: 400, body: { error: { message: 'nope' } } }]);
+  assert.deepEqual(plain(await refused.add('abcdefghijk')), { ok: false, status: 400, error: 'nope' });
+});
+
+const NO_ANSWER = { ok: false, status: 0, unknown: true, error: 'no answer from YouTube in 25 seconds' };
+test('an add with no answer that did land is recorded from the verifying read, without another request', async () => {
+  const h = harness({ sources: [{ id: PL(1) }], feeds: { [PL(1)]: [E('slow', 10), E('fine', 20)] },
+    wl: [{ ok: true, ids: [], fingerprint: 'fp1' }, landing('slow', 'fine')], addResults: { slow: NO_ANSWER } });
+  const result = await h.sync.runSync();
+  assert.deepEqual(h.added, ['slow', 'fine']);
+  assert.deepEqual([result.added, result.errors, result.aborted], [2, 0, false]);
+  assert.deepEqual(h.data[KEYS.added], ['fine', 'slow']);
+  assert.equal(h.data[KEYS.lastSync], 1_000_000);
+  assert.ok(h.data[KEYS.log].some(entry => entry.level === 'warn' && /No answer adding "slow".*Checking Watch Later/.test(entry.text)));
+  assert.ok(h.data[KEYS.log].some(entry => entry.level === 'success' && entry.text === 'Added: "slow" (found in Watch Later)'));
+  // The next run has nothing to do: the video is not sent again, even after the user removes it.
+  h.wlReads.splice(0, h.wlReads.length, { ok: true, ids: [], fingerprint: 'fp1' });
+  await h.sync.runSync();
+  assert.deepEqual(h.added, ['slow', 'fine']);
+});
+
+test('an add with no answer that did not land is read for even when it was the only add, and is retried next run only', async () => {
+  const h = harness({ sources: [{ id: PL(1) }], stored: { [KEYS.lastSync]: 5 }, feeds: { [PL(1)]: [E('slow', 10)] },
+    wl: [{ ok: true, ids: [], fingerprint: 'fp1' }, { ok: true, ids: [], fingerprint: 'fp1' }], addResults: { slow: NO_ANSWER } });
+  let reads = 0;
+  const read = h.deps.readWatchLater;
+  h.deps.readWatchLater = async tab => { reads++; return read(tab); };
+  const result = await h.sync.runSync();
+  assert.equal(reads, 2, 'Watch Later is read again although no add was confirmed');
+  assert.deepEqual(h.added, ['slow'], 'sent once in this run');
+  assert.deepEqual([result.added, result.errors], [0, 1]);
+  assert.deepEqual(h.data[KEYS.added] ?? [], []);
+  assert.equal(h.data[KEYS.lastSync], 5, 'the clock stays, so the video is still in the window');
+  assert.ok(h.data[KEYS.log].some(entry => entry.level === 'error' && /1 add\(s\) got no answer and are not in Watch Later/.test(entry.text)));
+  assert.ok(!h.data[KEYS.log].some(entry => /Verified all 0/.test(entry.text)));
+  // Next run: it answers this time.
+  delete h.addResults.slow;
+  h.wlReads.splice(0, h.wlReads.length, { ok: true, ids: [], fingerprint: 'fp1' }, landing('slow'));
+  const next = await h.sync.runSync();
+  assert.deepEqual(h.added, ['slow', 'slow']);
+  assert.deepEqual([next.added, next.errors, h.data[KEYS.added], h.data[KEYS.lastSync]], [1, 0, ['slow'], 1_000_000]);
+});
+
+test('an add with no answer is never recorded on an unreadable Watch Later; the next read settles it', async () => {
+  const h = harness({ sources: [{ id: PL(1) }], stored: { [KEYS.lastSync]: 5 }, feeds: { [PL(1)]: [E('slow', 10)] },
+    wl: [{ ok: true, ids: [], fingerprint: 'fp1' }, { ok: false, ids: [], error: 'HTTP 503' }], addResults: { slow: NO_ANSWER } });
+  const result = await h.sync.runSync();
+  assert.deepEqual([result.added, result.errors], [0, 1]);
+  assert.deepEqual(h.data[KEYS.added] ?? [], []);
+  assert.equal(h.data[KEYS.lastSync], 5);
+  assert.ok(h.data[KEYS.log].some(entry => /Could not verify the additions \(HTTP 503\).*1 add\(s\) that got no answer are not recorded/.test(entry.text)));
+  // It had landed after all. The next run finds it there and records it without sending anything.
+  h.wlReads.splice(0, h.wlReads.length, { ok: true, ids: ['slow'], fingerprint: 'fp1' });
+  const next = await h.sync.runSync();
+  assert.deepEqual(h.added, ['slow']);
+  assert.deepEqual([next.added, next.errors, h.data[KEYS.added], h.data[KEYS.lastSync]], [0, 0, ['slow'], 1_000_000]);
+});
+
+test('a call into the page that breaks off mid-add is settled the same way', async () => {
+  const h = harness({ sources: [{ id: PL(1) }], feeds: { [PL(1)]: [E('cut', 10), E('lost', 20)] }, wl: [{ ok: true, ids: [], fingerprint: 'fp1' }, landing('cut')] });
+  h.deps.addVideo = async (_tab, id) => { h.added.push(id); throw new Error('The tab was closed.'); };
+  const result = await h.sync.runSync();
+  assert.deepEqual(h.added, ['cut', 'lost']);
+  assert.deepEqual([result.added, result.errors], [1, 1]);
+  assert.deepEqual(h.data[KEYS.added], ['cut']);
+  assert.equal(h.data[KEYS.lastSync], undefined);
+});
+
 test('auth error stops the run without advancing the clock; sign-in failure adds nothing', async () => {
   const h = harness({ sources: [{ id: PL(1) }], feeds: { [PL(1)]: [E('a', 10), E('b', 20)] }, addResults: { a: { ok: false, status: 403, error: 'x' } } });
   await h.sync.runSync();
