@@ -32,7 +32,9 @@ function page(responses) {
     fetch: async (url, options) => { calls.push(JSON.parse(options.body)); const next = responses.shift(); if (next instanceof Error) throw next; return { ok: true, status: 200, json: async () => next }; } };
   vm.createContext(sandbox);
   vm.runInContext(INNERTUBE, sandbox);
-  return { run: vm.runInContext(`(${youtubeCommand.toString()})`, sandbox), calls };
+  // As the service worker sees the command: a refusal comes back as a value and is raised there.
+  const injected = vm.runInContext(`(${youtubeCommand.toString()})`, sandbox);
+  return { run: async command => { const result = await injected(command); if (!result?.ok) throw new Error(result?.error || 'YouTube returned no usable result.'); return result; }, calls };
 }
 
 test('library command follows continuations, merges both renderer styles, drops WL and duplicates', async () => {
@@ -437,6 +439,9 @@ test('a Watch Later read that cannot reach the end is no answer, never a partial
   assert.deepEqual([refused.ok, refused.ids], [false, []]);
   assert.match(refused.error, /Sign in/);
   assert.deepEqual(signedOut.requests, []);
+  // Chrome passes on only what the page function returns; had it thrown, this would be "No result from page."
+  const delivered = await readWatchLater(async command => { try { return (await signedOut.command(command)) ?? null; } catch { return null; } });
+  assert.match(delivered.error, /Sign in to YouTube/);
   assert.deepEqual(await readWatchLater(async () => undefined), { ok: false, ids: [], error: 'No result from page.' });
   assert.deepEqual(await readWatchLater(async () => ({ ok: false, error: 'nope' })), { ok: false, ids: [], error: 'nope' });
   assert.deepEqual(await readWatchLater(async command => { assert.deepEqual(command, { type: 'read', playlistId: 'WL' }); return { ok: true, complete: true, fingerprint: 'fp', items: [{ videoId: 'a' }, { videoId: null }, { videoId: 'a' }] }; }),

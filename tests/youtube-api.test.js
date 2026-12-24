@@ -83,8 +83,11 @@ function page(responses, configOverrides = {}, timers = { setTimeout, clearTimeo
   // This verifies that Chrome's serialized function has no module closures.
   vm.createContext(sandbox);
   vm.runInContext(INNERTUBE_SOURCE, sandbox); // what the MAIN-world content script provides
-  const run = vm.runInContext(`(${youtubeCommand.toString()})`, sandbox);
-  return { run, calls, config, document: sandbox.document };
+  const injected = vm.runInContext(`(${youtubeCommand.toString()})`, sandbox);
+  // `run` is the command as the service worker sees it: it turns a refusal into an error, as api() in
+  // background.js does. `injected` is the bare page function, whose result is all Chrome passes on.
+  const run = async command => { const result = await injected(command); if (!result?.ok) throw new Error(result?.error || 'YouTube returned no usable result.'); return result; };
+  return { run, injected, calls, config, document: sandbox.document };
 }
 
 test('account identity check avoids network requests and exposes no credentials', async () => {
@@ -632,4 +635,32 @@ test('Shorts grids that point elsewhere, repeat occurrences or lack IDs stay saf
   assert.equal(readOnly.complete, true);
   assert.equal(readOnly.editable, false);
   assert.equal(readOnly.items[0].setVideoId, null);
+});
+
+// Chrome gives the worker the injected function's return value and nothing else: when the function
+// throws, the worker receives null and the reason is gone.
+const asChromeDelivers = async promise => { try { return (await promise) ?? null; } catch { return null; } };
+test('every refusal leaves the page as a value with its reason, never as an exception', async () => {
+  const cases = [
+    ['signed out', () => page([], { LOGGED_IN: false }), { type: 'read', playlistId: 'PLtest' }, /^Sign in to YouTube before managing playlists\.$/],
+    ['no account identity', () => page([], { DATASYNC_ID: '', INNERTUBE_CONTEXT: { client: { clientName: 'WEB', clientVersion: '2.current' } } }), { type: 'account' }, /identity is unavailable/],
+    ['an invalid command', () => page([]), { type: 'read', playlistId: 'PLtest', surprise: true }, /^Invalid playlist command\.$/],
+    ['a missing fingerprint on an edit', () => page([]), { type: 'edit', playlistId: 'PLtest', action: addOne.action }, /confirm your YouTube account/],
+    ['another account', () => page([]), { ...addOne, expectedFingerprint: 'f'.repeat(64) }, /^YouTube account changed\. Review the operation again\.$/],
+    ['a different playlist', () => page([{ ...initial([row('one')]), header: { playlistHeaderRenderer: { playlistId: 'PLother' } } }]), { type: 'read', playlistId: 'PLtest' }, /different playlist/],
+    ['an HTTP error', () => page([() => ({ ok: false, status: 403 })]), addOne, /HTTP 403/],
+    ['an interrupted edit', () => page([new Error('network')]), addOne, /outcome is unknown/],
+    ['an error payload', () => page([{ error: { code: 400 } }]), addOne, /rejected the request \(400\)/]
+  ];
+  for (const [name, open, command, reason] of cases) {
+    const result = await asChromeDelivers(open().injected(command));
+    assert.notEqual(result, null, `${name}: the reason must not be lost`);
+    assert.equal(result.ok, false, name);
+    assert.match(result.error, reason, name);
+    assert.deepEqual(Object.keys(result).sort(), ['error', 'ok'], `${name}: nothing but the reason leaves the page`);
+  }
+  // A refusal is still a refusal for the worker, and a successful command is untouched.
+  await assert.rejects(page([], { LOGGED_IN: false }).run({ type: 'read', playlistId: 'PLtest' }), /Sign in to YouTube/);
+  const fine = await asChromeDelivers(page([initial([row('one')])]).injected({ type: 'read', playlistId: 'PLtest' }));
+  assert.deepEqual([fine.ok, fine.complete, fine.items.length], [true, true, 1]);
 });
