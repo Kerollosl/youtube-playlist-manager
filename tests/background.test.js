@@ -464,6 +464,93 @@ test('finish move uses the current source snapshot and preserves newly added vid
   assert.equal(payload(data.history[0], 'removalBefore').items.length, 2);
 });
 
+// The store refuses a write the way Chrome does when it is full: the whole write, nothing kept.
+async function withFullStore(refuses, work) {
+  const set = chrome.storage.local.set;
+  let writes = 0;
+  chrome.storage.local.set = async update => { if (refuses(update, ++writes)) throw new Error('QUOTA_BYTES quota exceeded'); return set(update); };
+  try { return await work(); } finally { chrome.storage.local.set = set; }
+}
+const STORAGE_FULL_TEXT = 'Storage is full. Clear the operation history, then try again.';
+const readyMove = async () => {
+  reset();
+  // An earlier operation sits in the history, to be cleared when the store fills.
+  playlists.WL.items.push({ ...item, setVideoId: 'spare', videoId: 'lmnopqrstuv' });
+  assert.equal((await send({ type: 'REMOVE', playlistId: 'WL', keys: ['spare'], expectedFingerprint: fingerprints })).ok, true);
+  const copied = await send({ type: 'TRANSFER', kind: 'move', playlistId: 'WL', keys: ['one'], expectedFingerprint: fingerprints, targetId: 'PLtarget' });
+  assert.equal(copied.job.phase, 'ready_to_remove');
+  return { id: copied.job.id, sent: mutationRequests.length };
+};
+for (const [name, refuses] of [
+  // The read of the source taken for the removal is the large write; it comes with the first journal entry.
+  ['the backup for the removal does not fit', update => Object.keys(update).some(key => key.endsWith(':removalBefore'))],
+  ['the first write of the finish does not fit', (update, writes) => writes === 1],
+  ['nothing more fits at all', () => true]
+]) test(`a finish-move that fills the store before removing anything stays ready: ${name}`, async () => {
+  const { id, sent } = await readyMove();
+  const full = await withFullStore(refuses, () => send({ type: 'FINISH_MOVE', jobId: id }));
+  assert.deepEqual([full.ok, full.error, full.jobId], [false, STORAGE_FULL_TEXT, id]);
+  // Nothing was asked of YouTube, and the move is where it was: copies verified, originals kept.
+  assert.equal(mutationRequests.length, sent);
+  assert.deepEqual(playlists.WL.items.map(entry => entry.setVideoId), ['one']);
+  assert.deepEqual([data.activeJob.id, data.activeJob.phase, data.activeJob.intent, data.activeJob.removed, data.activeJob.error], [id, 'ready_to_remove', null, [], undefined]);
+  assert.equal(data.activeJob.payloadRefs.removalBefore, undefined);
+  // What the message says to do now works.
+  assert.equal((await send({ type: 'CLEAR_HISTORY' })).ok, true);
+  const finished = await send({ type: 'FINISH_MOVE', jobId: id });
+  assert.equal(finished.ok, true, finished.error);
+  assert.equal(finished.job.phase, 'completed');
+  assert.deepEqual(playlists.WL.items, []);
+  assert.equal(payload(data.history[0], 'removalBefore').items.length, 1);
+  assert.equal(mutationRequests.length, sent + 1);
+});
+for (const [name, lasting] of [['once', false], ['and stays full', true]]) test(`a store that fills after a removal was sent never puts the move back to ready: ${name}`, async () => {
+  const { id, sent } = await readyMove();
+  let failed = false;
+  // The journal entry is written and the removal goes out; the write that records it is refused.
+  const full = await withFullStore(() => mutationRequests.length > sent && (lasting || !failed) && (failed = true), () => send({ type: 'FINISH_MOVE', jobId: id }));
+  assert.equal(full.ok, false);
+  assert.equal(full.error, STORAGE_FULL_TEXT);
+  assert.equal(mutationRequests.length, sent + 1);
+  assert.deepEqual(playlists.WL.items, []);
+  assert.equal(data.activeJob.id, id);
+  assert.equal(data.activeJob.phase, lasting ? 'removing' : 'interrupted');
+  if (lasting) assert.deepEqual(data.activeJob.intent, { kind: 'remove_batch', setVideoIds: ['one'], batchSize: 1 });
+  // It is not offered as a move that is ready to finish, and nothing is sent again.
+  assert.equal((await send({ type: 'CLEAR_HISTORY' })).ok, true);
+  const again = await send({ type: 'FINISH_MOVE', jobId: id });
+  assert.deepEqual([again.ok, again.error], [false, 'There is no verified move to finish.']);
+  const check = await send({ type: 'CHECK_OPERATION', jobId: id });
+  assert.equal(check.ok, false);
+  assert.equal(mutationRequests.length, sent + 1);
+});
+test('when even putting the move back does not fit, checking the saved move recovers it', async () => {
+  const { id, sent } = await readyMove();
+  // The first write (the finish has begun) fits; nothing after it does.
+  const full = await withFullStore((update, writes) => writes > 1, () => send({ type: 'FINISH_MOVE', jobId: id }));
+  assert.deepEqual([full.ok, full.error, full.jobId], [false, STORAGE_FULL_TEXT, id]);
+  assert.equal(mutationRequests.length, sent);
+  // No removal was journaled, so the check that reads the destination again may make it ready.
+  assert.deepEqual([data.activeJob.phase, data.activeJob.intent, data.activeJob.removed], ['removing', null, []]);
+  assert.equal((await send({ type: 'CLEAR_HISTORY' })).ok, true);
+  const check = await send({ type: 'CHECK_OPERATION', jobId: id });
+  assert.equal(check.ok, true, check.error);
+  assert.equal(data.activeJob.phase, 'ready_to_remove');
+  assert.equal((await send({ type: 'FINISH_MOVE', jobId: id })).ok, true);
+  assert.deepEqual(playlists.WL.items, []);
+});
+test('a finish-move that fails for another reason before removing is still interrupted', async () => {
+  const { id, sent } = await readyMove();
+  const set = chrome.storage.local.set;
+  let writes = 0;
+  chrome.storage.local.set = async update => { if (++writes === 2) throw new Error('The disk is on fire.'); return set(update); };
+  let result;
+  try { result = await send({ type: 'FINISH_MOVE', jobId: id }); } finally { chrome.storage.local.set = set; }
+  assert.deepEqual([result.ok, result.error], [false, 'The disk is on fire.']);
+  assert.equal(mutationRequests.length, sent);
+  assert.equal(data.activeJob.phase, 'interrupted');
+});
+
 for (const change of ['missing', 'replaced']) test(`finish move stops before mutation when a source occurrence is ${change}`, async () => {
   reset();
   const copied = await send({ type: 'TRANSFER', kind: 'move', playlistId: 'WL', keys: ['one'], expectedFingerprint: fingerprints, targetId: 'PLtarget' });

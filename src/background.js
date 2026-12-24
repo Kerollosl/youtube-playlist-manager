@@ -52,6 +52,7 @@ async function api(tabId, command, timings) {
   return result;
 }
 
+const storageFull = error => /quota[^.]*exceeded|QUOTA_BYTES/i.test(error?.message || '');
 async function save(job) {
   job.updatedAt = Date.now();
   job.stopRequested = running?.jobId === job.id && /** @type {NonNullable<typeof running>} */ (running).stopRequested || job.stopRequested || false;
@@ -153,7 +154,7 @@ async function run(message) {
   }
   if (busy) throw new Error('An operation is already running.');
   busy = true;
-  let job;
+  let job, removalSent = false;
   const timings = newTimings();
   running = { jobId: null, stopRequested: false };
   try {
@@ -193,7 +194,7 @@ async function run(message) {
       if (!source.editable) throw new Error('The source playlist is not editable.');
       job.phase = 'removing';
       await save(job);
-      await removeItems(job, makeIO(message.tabId, job), destination, source);
+      await removeItems(job, makeIO(message.tabId, job, () => { removalSent = true; }), destination, source);
       job.phase = 'completed';
       await archive(job);
       return { job };
@@ -320,6 +321,16 @@ async function run(message) {
     return { job };
   } catch (/** @type {any} */ error) {
     if (job && (/** @type {Record<string, any>} */ (await chrome.storage.local.get('activeJob'))).activeJob?.id === job.id) {
+      // A full store stopped "Finish move" before YouTube was asked to remove anything: the copies
+      // are still verified and every original is still there. Leave the move ready to finish, so
+      // clearing the history and trying again works. Once a removal may have gone out, the job is
+      // interrupted like any other and is only resumed after it has been checked.
+      if (message.type === 'FINISH_MOVE' && !removalSent && !job.removed?.length && storageFull(error)) {
+        job.phase = 'ready_to_remove'; job.intent = null; delete job.removalBefore; delete job.error;
+        try { await save(job); } catch {}
+        error.jobId = job.id;
+        throw error;
+      }
       job.phase = error.code === 'STOPPED' ? 'stopped' : 'interrupted'; job.error = error.message; await save(job);
       if (error.code === 'STOPPED') return { job, stopped: true };
       error.jobId = job.id;
@@ -343,15 +354,16 @@ async function recordTimings(timings, kind, phase) {
   await timingWrites;
 }
 
-function makeIO(tabId, job) {
+// `sending` runs just before an edit is handed to the page: from then on YouTube may have changed.
+function makeIO(tabId, job, sending = () => {}) {
   return {
     beforeBatch: async () => {
       if (running?.stopRequested) throw Object.assign(new Error('Stopped after the last verified batch. Completed changes are saved.'), { code: 'STOPPED' });
     },
     wait: ms => measure(job.timings, 'verification_wait', () => new Promise(resolve => setTimeout(resolve, ms))),
     read: playlistId => read(tabId, playlistId, job.items[0]?.videoId, job.fingerprint, job.timings, 'verification'),
-    edit: (playlistId, action) => api(tabId, { type: 'edit', playlistId, action, expectedFingerprint: job.fingerprint }, job.timings),
-    editBatch: (playlistId, actions) => api(tabId, { type: 'edit', playlistId, actions, expectedFingerprint: job.fingerprint }, job.timings),
+    edit: (playlistId, action) => { sending(); return api(tabId, { type: 'edit', playlistId, action, expectedFingerprint: job.fingerprint }, job.timings); },
+    editBatch: (playlistId, actions) => { sending(); return api(tabId, { type: 'edit', playlistId, actions, expectedFingerprint: job.fingerprint }, job.timings); },
     save,
   };
 }
@@ -379,7 +391,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   const allowed = ['STOP', 'PERFORMANCE', 'SYNC_VIEW', 'READ', 'PLAYLISTS', 'PEEK', 'PLAYLIST_PEEK', 'STATUS', 'QUEUE', 'QUEUE_LINKS', 'DISMISS', 'CLEAR_HISTORY', 'FINISH_MOVE', 'CHECK_OPERATION', 'PASTE', 'TRANSFER', 'REMOVE', 'SORT', 'UNDO_SORT', 'REORDER'];
   if (!message || !allowed.includes(message.type)) { respond({ ok: false, error: 'Unsupported action.' }); return; }
   // Chrome reports a full extension store as a quota error; say what to do about it.
-  const explain = error => /quota[^.]*exceeded|QUOTA_BYTES/i.test(error.message || '') ? STORAGE_FULL : error.message;
+  const explain = error => storageFull(error) ? STORAGE_FULL : error.message;
   run({ ...message, tabId: sender.tab.id }).then(result => respond({ ...result, ok: true })).catch(error => respond({ ok: false, error: explain(error), jobId: error.jobId }));
   return true;
 });
