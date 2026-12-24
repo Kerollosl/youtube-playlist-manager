@@ -79,6 +79,8 @@
   let watchLaterControls, headerSyncButton, headerConfigButton, watchLaterBusy = false;
   // A panel can register what closing it means. Every close route then runs it once.
   let panelDismiss = /** @type {(() => any) | null} */ (null), dismissing = /** @type {Promise<any>} */ (Promise.resolve());
+  // An order change started with the toolbar hidden reports in the notice it owns.
+  let headless = /** @type {{ revision: number, text: string } | null} */ (null);
 
   function svg(name) {
     if (name === 'settings') return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m19.4 13 .1-1-.1-1 2-1.6-2-3.4-2.4 1a8 8 0 0 0-1.7-1L15 3h-4l-.4 3a8 8 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.6-.1 1 .1 1-2 1.6 2 3.4 2.4-1a8 8 0 0 0 1.7 1l.4 3h4l.4-3a8 8 0 0 0 1.7-1l2.4 1 2-3.4-2-1.6ZM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Z"/></svg>';
@@ -209,6 +211,7 @@
     const label = /** @type {HTMLElement} */ (root.querySelector('.count'));
     const queued = operationStatus.queue?.items?.length || 0, active = operationStatus.activeJob;
     if (!selected.size && active) label.replaceChildren(document.createTextNode(active.phase === 'ready_to_remove' ? 'Move ready' : 'Operation saved'));
+    else if (!selected.size && readPending) label.replaceChildren(document.createTextNode('Reading playlist…'));
     else if (!selected.size && queued) label.replaceChildren(document.createTextNode(`${queued}`), element('small', ` ready to ${operationStatus.queue.kind === 'move' ? 'move' : 'copy'}`));
     else label.replaceChildren(document.createTextNode(`${selected.size}`), element('small', ` / ${count}`), document.createTextNode(' selected'));
     label.title = active ? 'A saved operation needs attention' : queued && !selected.size ? `${plural(queued, 'video')} ready to ${operationStatus.queue.kind}` : `${selected.size} of ${count} ${snapshot?.complete ? 'playlist' : 'loaded'} videos selected`;
@@ -218,7 +221,8 @@
     duration.hidden = !selected.size;
     duration.textContent = known.length ? `${formatDuration(known.reduce((sum, value) => sum + value, 0))}${missing ? ' + unknown' : ''}` : 'Duration unknown';
     duration.title = missing ? `${missing} selected ${missing === 1 ? 'video has' : 'videos have'} no available duration` : 'Total duration of selected videos';
-    bar.setAttribute('aria-busy', String(working || operationStatus.busy));
+    const running = working || Boolean(headless);
+    bar.setAttribute('aria-busy', String(running || operationStatus.busy || readPending));
     /** @type {HTMLElement} */ (root.querySelector('[data-action="menu"]')).classList.toggle('has-status', Boolean(active || queued));
     /** @type {HTMLButtonElement} */ (root.querySelector('[data-action="links"]')).disabled = !selected.size || working;
     /** @type {HTMLButtonElement} */ (root.querySelector('[data-action="all"]')).disabled = working || !count;
@@ -228,15 +232,15 @@
     all.setAttribute('aria-label', checked ? 'Deselect all' : 'Select all'); all.title = /** @type {string} */ (all.getAttribute('aria-label'));
     all.innerHTML = svg(checked ? 'all' : selected.size ? 'mixed' : 'clear');
     /** @type {HTMLButtonElement} */ (root.querySelector('[data-action="save"]')).disabled = working || (!selected.size && !queued && !active);
-    const progress = /** @type {HTMLElement} */ (root.querySelector('.progress')); progress.hidden = !(working || operationStatus.busy);
+    const progress = /** @type {HTMLElement} */ (root.querySelector('.progress')); progress.hidden = !(running || operationStatus.busy || readPending);
     const removing = active?.phase === 'removing', reordering = ['sorting', 'reordering'].includes(active?.phase);
     const done = removing ? active.removed?.length || 0 : reordering ? active.reordered?.length || 0 : active?.copied?.length || 0;
     const total = reordering ? active.plannedMoves : active?.itemCount ?? active?.items?.length;
     progress.dataset.indeterminate = String(!total);
     progress.style.setProperty('--progress', String(total ? Math.min(1, done / total) : 0));
-    if (working && active) label.textContent = `${removing ? 'Removing' : reordering ? 'Ordering' : 'Saving'} ${done}${total ? ` / ${total}` : '…'}`;
+    if (running && active) label.textContent = `${removing ? 'Removing' : reordering ? 'Ordering' : 'Saving'} ${done}${total ? ` / ${total}` : '…'}`;
     const stop = /** @type {HTMLButtonElement} */ (root.querySelector('[data-action=stop]'));
-    stop.hidden = !working || !active?.id || !['copying', 'removing', 'sorting', 'reordering'].includes(active.phase);
+    stop.hidden = !running || !active?.id || !['copying', 'removing', 'sorting', 'reordering'].includes(active.phase);
     stop.disabled = Boolean(active?.stopRequested); stop.textContent = active?.stopRequested ? 'Stopping…' : 'Stop';
     if (!stop.hidden && active?.stopRequested) label.textContent = 'Finishing current batch…';
     if (!menu.hidden) buildMenu(entries);
@@ -617,10 +621,10 @@
     const id = playlistId(), capturedScope = scope, revision = noticeRevision;
     if (needsReload) { refreshNotice('Refresh YouTube to update this playlist before another change.'); return; }
     if (!id || readPending) return;
-    readPending = true;
+    readPending = true; update();
     try { const result = await send('READ', { playlistId: id, pickerVideoId: loadedRows().map(entry => entry.item).find(validVideo)?.videoId }); if (!enabled || navigationScope() !== capturedScope) return; setSnapshot(result); reconcileSnapshot(); scan(); if (!result.complete && revision === noticeRevision && !working) notice('Playlist editing is unavailable.', 'Details', () => messageDialog('Playlist editing is unavailable', (result.warnings || []).join('\n') || 'The complete playlist could not be verified. Copy links remains available.'), true); }
     catch (error) { if (enabled && navigationScope() === capturedScope && revision === noticeRevision && !working) report(error); }
-    finally { readPending = false; if (enabled && scope !== capturedScope && playlistId()) readPlaylist(); }
+    finally { readPending = false; update(); if (enabled && scope !== capturedScope && playlistId()) readPlaylist(); }
   }
   function toggle(value) { enabled = value; bar.hidden = !value; observeTargets(); if (!value) { selected.clear(); lastAnchor = null; clearDrag(); showMenu(false); closeDialog(); closePanel(); notice(''); setSnapshot(null); } scan(); if (value) { maybeIntroduce(); refreshStatus(); if (!snapshot) readPlaylist(); } }
   function selectAll() { const items = snapshot?.complete ? snapshot.items.filter(validVideo).map(canonical) : loadedRows().map(entry => entry.item); for (const item of items) selected.set(item.key, item); syncRows(); }
@@ -679,7 +683,7 @@
     if (!id) return;
     quickSortPending = true; updateWatchLaterControls();
     try {
-      const current = enabled && snapshot?.playlistId === id && snapshot.complete ? snapshot : (announce('Reading playlist…'), await send('READ', { playlistId: id, pickerVideoId: loadedRows().map(entry => entry.item).find(validVideo)?.videoId }));
+      const current = enabled && snapshot?.playlistId === id && snapshot.complete ? snapshot : (notice('Reading playlist…', null, null, true), await send('READ', { playlistId: id, pickerVideoId: loadedRows().map(entry => entry.item).find(validVideo)?.videoId }));
       if (navigationScope() !== capturedScope) return;
       if (!current?.complete || !current.editable || !current.canReorder || !current.items?.length) {
         quickSortUnavailable.add(id);
@@ -690,13 +694,31 @@
       const args = { playlistId: current.playlistId, expectedFingerprint: current.fingerprint, keys, expectedOrder: keys, sortBy: 'duration', descending: true };
       // With selection mode on, the shared flow updates rows in place and shows progress.
       if (enabled) { quickSortPending = false; await operation('SORT', args); return; }
-      announce(`Sorting ${plural(keys.length, 'video')}, longest first…`);
-      const result = await send('SORT', args);
+      const result = await headlessOrder('SORT', args, `Sorting ${plural(keys.length, 'video')}, longest first…`, 'Sorting…');
       if (navigationScope() !== capturedScope) return;
       if (result.stopped) notice('Sort stopped before finishing.', 'Review', recoveryDialog, true);
       else refreshNotice('Playlist sorted, longest first. Refresh to see the new order.');
     } catch (error) { report(error); }
     finally { quickSortPending = false; updateWatchLaterControls(); }
+  }
+  // Runs an order change while the toolbar is hidden. The notice stays up for the whole
+  // run and, once the job is saved, shows how many moves are verified and offers Stop.
+  async function headlessOrder(type, args, startText, text) {
+    notice(startText, null, null, true); headless = { revision: noticeRevision, text };
+    try { return await send(type, args); } finally { headless = null; update(); }
+  }
+  function headlessProgress() {
+    const active = operationStatus.activeJob;
+    // Another notice, or the user closing this one, ends the reporting; the run itself goes on.
+    if (!headless || headless.revision !== noticeRevision || !active?.id || !['sorting', 'reordering'].includes(active.phase)) return;
+    const toast = /** @type {HTMLElement} */ (root.querySelector('.toast')), message = /** @type {HTMLElement} */ (toast.querySelector('.toast-message'));
+    const stop = /** @type {HTMLElement} */ (toast.querySelector('.stop') || button('Stop', stopOperation, 'text stop'));
+    if (!stop.isConnected) { stop.title = 'Stop after the current batch is verified'; stop.setAttribute('aria-label', 'Stop after current batch'); message.after(stop); }
+    // Not the disabled attribute: that would drop keyboard focus while the batch finishes.
+    stop.setAttribute('aria-disabled', String(Boolean(active.stopRequested)));
+    const label = active.stopRequested ? 'Stopping…' : 'Stop', text = active.stopRequested ? 'Finishing current batch…' : active.plannedMoves ? `${headless.text} ${active.reordered?.length || 0} / ${active.plannedMoves} moved` : message.textContent;
+    if (stop.textContent !== label) stop.textContent = label;
+    if (message.textContent !== text) message.textContent = text;
   }
   let quickSyncPending = false;
   async function quickWatchLaterSync() {
@@ -914,10 +936,10 @@
   }
   async function stopOperation() {
     const id = operationStatus.activeJob?.id;
-    if (!working || !id) return;
+    if (!(working || headless) || !id || operationStatus.activeJob.stopRequested) return;
     await send('STOP', { jobId: id });
     if (operationStatus.activeJob?.id === id) operationStatus.activeJob.stopRequested = true;
-    update();
+    update(); headlessProgress();
   }
   async function syncView(job, staleNotice = /** @type {(() => void) | null} */ (null)) {
     const capturedScope = scope, capturedUrl = location.href;
@@ -1185,7 +1207,7 @@
     for (const key of ['activeJob', 'queue']) if (changes[key]) operationStatus[key] = changes[key].newValue || null;
     if (changes.historyCount) operationStatus.historyCount = /** @type {number | undefined} */ (changes.historyCount.newValue);
     else if (changes.history) operationStatus.historyCount = /** @type {any[] | undefined} */ (changes.history.newValue)?.length || 0;
-    update();
+    update(); headlessProgress();
   });
   scan();
   send('WL_SYNC_STATUS').then(status => { watchLaterBusy = Boolean(status.running); updateWatchLaterControls(); }).catch(() => {});

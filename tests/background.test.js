@@ -554,6 +554,47 @@ test('stop cannot turn an unverified batch into a successful stop', async () => 
     assert.equal(data.activeJob.intent.kind, 'add_batch'); assert.equal(mutationRequests.length, 1);
   } finally { chrome.scripting.executeScript = original; }
 });
+test('stop during a sort lets the batch in flight finish and be verified, then leaves a job recovery can close', async () => {
+  reset();
+  // 120 titles in ascending order sorted descending: 119 moves, so three batches.
+  playlists.WL.items = Array.from({ length: 120 }, (_, i) => ({ ...item, title: `Title ${String(i).padStart(3, '0')}`, setVideoId: `entry-${i}` }));
+  const before = playlists.WL.items.map(entry => entry.setVideoId), keys = [...before];
+  const original = chrome.scripting.executeScript;
+  let release, began, finished = false;
+  const started = new Promise(resolve => { began = resolve; }), gate = new Promise(resolve => { release = resolve; });
+  chrome.scripting.executeScript = async input => {
+    if (input.args[0].type !== 'edit') return original(input);
+    began(); await gate;
+    const response = await original(input); finished = true;
+    return response;
+  };
+  try {
+    const operation = send({ type: 'SORT', playlistId: 'WL', keys, expectedOrder: keys, expectedFingerprint: fingerprints, sortBy: 'title', descending: true });
+    await started;
+    // The request is in flight and nothing has been applied yet. Stop is accepted, not acted on.
+    assert.equal(data.activeJob.phase, 'sorting'); assert.equal(data.activeJob.intent.kind, 'reorder_batch');
+    assert.equal((await send({ type: 'STOP', jobId: 'someone-else' })).ok, false);
+    assert.equal((await send({ type: 'STOP', jobId: data.activeJob.id })).ok, true);
+    assert.equal(finished, false); assert.deepEqual(playlists.WL.items.map(entry => entry.setVideoId), before);
+    release();
+    const result = await operation;
+    assert.equal(result.ok, true, result.error); assert.equal(result.stopped, true);
+    assert.equal(finished, true); assert.equal(mutationRequests.length, 1); assert.equal(edits.length, 50);
+    // That one batch was applied and verified by a re-read; the journal says exactly that.
+    assert.equal(data.activeJob.phase, 'stopped'); assert.equal(data.activeJob.intent, null);
+    assert.equal(data.activeJob.reordered.length, 50); assert.equal(data.activeJob.plannedMoves, 119); assert.equal(data.activeJob.stopRequested, true);
+    assert.deepEqual(playlists.WL.items.slice(0, 50).map(entry => entry.setVideoId), before.slice(-50).reverse());
+    assert.deepEqual(playlists.WL.items.map(entry => entry.setVideoId).sort(), [...before].sort());
+    // Recovery as it already works: the stopped job blocks new edits until it is closed, and its backup is whole.
+    const blocked = await send({ type: 'SORT', playlistId: 'WL', keys, expectedFingerprint: fingerprints, sortBy: 'title', descending: true });
+    assert.equal(blocked.ok, false); assert.match(blocked.error, /Review or stop the saved operation/); assert.equal(mutationRequests.length, 1);
+    const detailed = await send({ type: 'STATUS', detailed: true });
+    assert.deepEqual(detailed.activeJob.sourceBefore.items.map(entry => entry.setVideoId), before);
+    assert.equal((await send({ type: 'DISMISS', jobId: data.activeJob.id })).ok, true);
+    assert.equal(data.activeJob, null); assert.equal(data.history[0].kind, 'sort'); assert.equal(data.history[0].phase, 'stopped');
+    assert.equal(mutationRequests.length, 1);
+  } finally { release(); chrome.scripting.executeScript = original; }
+});
 test('performance stores bounded measured stages without playlist contents', async () => {
   reset();
   await send({ type: 'TRANSFER', playlistId: 'WL', keys: ['one'], expectedFingerprint: fingerprints, targetId: 'PLtarget' });

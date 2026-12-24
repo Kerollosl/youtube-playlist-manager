@@ -35,7 +35,7 @@ window.chrome = {
         renderRows();
         return { ok: true, updated: true, snapshot: { complete: true, playlistId: 'WL', fingerprint: 'demo', editable: true, canReorder: true, items: structuredClone(fixtureItems) } };
       }
-      if (message.type === 'STOP') { window.fixtureStop = true; return { ok: true, stopping: true }; }
+      if (message.type === 'STOP') { window.fixtureStop = true; window.fixtureStopJob = message.jobId; return { ok: true, stopping: true }; }
       if (message.type === 'STATUS') return { ok: true, ...structuredClone(fixtureStorage), busy: false };
       if (message.type === 'QUEUE' || message.type === 'QUEUE_LINKS') {
         fixtureStorage.queue = { id: crypto.randomUUID(), kind: message.kind, sourceId: 'WL', items: message.items || fixtureItems.filter(item => message.keys.includes(item.setVideoId)), savedAt: Date.now() };
@@ -77,6 +77,13 @@ window.chrome = {
       if (message.type === 'SORT') {
         const { sortPlan } = await import('../src/operations.js');
         const plan = sortPlan({ complete: true, fingerprint: 'demo', items: fixtureItems }, message.keys, message.sortBy, message.descending);
+        if (url.searchParams.get('scenario') === 'stop') {
+          // A sort that waits. Tests publish checkpoints with setActiveJob, then stop it or let it finish.
+          setActiveJob({ id: 'fixture-job', fingerprint: 'demo', kind: 'sort', phase: 'sorting', itemCount: message.keys.length, reordered: [], sourceId: 'WL' });
+          while (!window.fixtureStop && !window.fixtureFinish) await new Promise(resolve => setTimeout(resolve, 10));
+          if (window.fixtureStop) { const job = { ...fixtureStorage.activeJob, phase: 'stopped' }; setActiveJob(job); return { ok: true, stopped: true, job }; }
+          setActiveJob(null);
+        }
         const byId = new Map(fixtureItems.map(item => [item.setVideoId, item]));
         fixtureItems.splice(0, fixtureItems.length, ...plan.desiredIds.map(id => byId.get(id)));
         sessionStorage.setItem('fixture-order', JSON.stringify(fixtureItems.map(item => item.setVideoId)));
@@ -103,7 +110,8 @@ window.chrome = {
   }, storage: { onChanged: { addListener: fn => storageListeners.push(fn) } }
 };
 // Make this local fixture act like the YouTube playlist route for content code.
-const url = new URL(location.href); url.searchParams.set('list', 'WL'); history.replaceState(null, '', url);
+// ?route=playlist also takes YouTube's playlist path, which the header's Quick Sort requires.
+const url = new URL(location.href); url.searchParams.set('list', 'WL'); if (url.searchParams.get('route') === 'playlist') url.pathname = '/playlist'; history.replaceState(null, '', url);
 if (url.searchParams.has('trace')) for (const type of ['dragstart', 'dragenter', 'dragover', 'drop', 'dragend']) document.addEventListener(type, event => {
   const output = document.getElementById('results');
   const row = event.target.closest?.('ytd-playlist-video-renderer');
