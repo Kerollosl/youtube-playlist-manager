@@ -1121,7 +1121,7 @@ test('finishing a move offers no undo of its removal', async () => {
   const sent = mutationRequests.length;
   assert.match((await undoDelete(copied.job.id)).error, /most recent delete/); assert.equal(mutationRequests.length, sent);
 });
-test('where the playlist cannot be reordered the videos stay at the end, and the offer says so', async () => {
+test('where the playlist cannot be reordered the videos stay where they were added, and the offer says so', async () => {
   reset(); playlists.WL.items = titled(4); playlists.WL.canReorder = false;
   const removed = await quickly(() => send({ type: 'REMOVE', playlistId: 'WL', keys: ['entry-0'], expectedFingerprint: fingerprints }));
   assert.equal(removed.undo.canReorder, false); edits = [];

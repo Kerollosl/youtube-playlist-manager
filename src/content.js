@@ -783,7 +783,7 @@
   function undoDeleteDialog(target = undoTarget(), fingerprint = snapshot?.fingerprint) {
     if (target?.kind !== 'remove' || target.playlistId !== playlistId()) throw new Error('There is no delete to undo on this playlist.');
     const capturedScope = navigationScope(), body = dialog('Undo last delete?'), { removed, back, unavailable, repeats } = target, one = back === 1;
-    const where = target.canReorder ? `${one ? 'its' : 'their'} earlier ${one ? 'place' : 'places'}` : `the end of the playlist, because YouTube does not allow this one to be reordered`;
+    const where = target.canReorder ? `${one ? 'its' : 'their'} earlier ${one ? 'place' : 'places'}` : 'where YouTube puts newly added ones, because it does not allow this playlist to be reordered';
     body.append(element('p', `${back === removed ? one ? 'The deleted video goes' : `${back === 2 ? 'Both' : `All ${back}`} deleted videos go` : `${back} of the ${removed} deleted videos ${one ? 'goes' : 'go'}`} back to ${where}.`));
     if (unavailable) body.append(element('p', `${unavailable} cannot come back: ${unavailable === 1 ? 'the video was' : 'those videos were'} already unavailable when deleted.`));
     if (repeats) body.append(element('p', `${repeats} ${repeats === 1 ? 'was an extra copy' : 'were extra copies'}. Each video comes back once at most, and not at all if the playlist still has it.`));
@@ -801,7 +801,7 @@
     if (job.phase !== 'completed') return job.step === 'order' ? `${count} back in the playlist. Restoring ${done === 1 ? 'its place' : 'their places'} stopped before it finished.`
       : job.intent && !done ? `YouTube did not confirm the last request, so it is not known whether ${total === 1 ? 'the video is' : 'any of the videos are'} back. Nothing was removed.`
       : `${count} back${done ? ', but not in place yet' : ''}. ${job.intent ? 'YouTube did not confirm the last request, so more may have arrived. ' : ''}Nothing was removed.`;
-    return `${count} back${done && !job.inPlace ? ' at the end of the playlist' : ''}.${missing ? ` YouTube did not add ${done ? missing === 1 ? 'the other one' : `the other ${missing}` : total === 1 ? 'it' : 'them'}; ${missing === 1 ? 'it' : 'they'} may be private or deleted now.` : ''}`;
+    return `${count} back${done && !job.inPlace ? ', where YouTube puts newly added ones' : ''}.${missing ? ` YouTube did not add ${done ? missing === 1 ? 'the other one' : `the other ${missing}` : total === 1 ? 'it' : 'them'}; ${missing === 1 ? 'it' : 'they'} may be private or deleted now.` : ''}`;
   }
   // Runs an order change while the toolbar is hidden. The notice stays up for the whole
   // run and, once the job is saved, shows how many moves are verified and offers Stop.

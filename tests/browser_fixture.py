@@ -1420,13 +1420,13 @@ class BrowserFixture(unittest.TestCase):
         page.evaluate('document.querySelector("#yt-multiselect-tools").shadowRoot.querySelector(".toast").hidden = true')
         page.keyboard.press('Escape')
         self.assertEqual(self.focused(page, 'dataset.action'), 'menu')
-    def test_undo_delete_where_the_playlist_cannot_be_reordered_says_the_videos_go_to_the_end(self):
+    def test_undo_delete_where_the_playlist_cannot_be_reordered_says_where_the_videos_go(self):
         page = self.open_page(scenario='no-reorder')
         self.delete_rows(page, [0, 1])
         page.locator('.toast').get_by_role('button', name='Undo', exact=True).click()
-        expect(page.get_by_role('dialog')).to_contain_text('Both deleted videos go back to the end of the playlist, because YouTube does not allow this one to be reordered.')
+        expect(page.get_by_role('dialog')).to_contain_text('Both deleted videos go back to where YouTube puts newly added ones, because it does not allow this playlist to be reordered.')
         page.get_by_role('button', name='Undo delete', exact=True).click()
-        expect(page.locator('.toast')).to_contain_text('Both videos are back at the end of the playlist.')
+        expect(page.locator('.toast')).to_contain_text('Both videos are back, where YouTube puts newly added ones.')
     def test_deleting_only_extra_copies_or_unavailable_videos_offers_no_undo(self):
         page = self.open_page()
         self.reopen_with(page, 'fixtureItems[1].videoId = fixtureItems[0].videoId; fixtureItems[2].playable = false')
@@ -1492,6 +1492,16 @@ class BrowserFixture(unittest.TestCase):
         # The page still shows the playlist without them, so editing waits for a refresh.
         page.locator('[data-action=menu]').click()
         expect(page.get_by_role('menuitem', name='Sort playlist', exact=False)).to_be_disabled()
+    def test_an_undo_delete_without_an_answer_does_not_say_the_videos_are_missing(self):
+        page = self.open_page()
+        self.delete_rows(page, [0, 1])
+        page.locator('.toast').get_by_role('button', name='Undo', exact=True).click()
+        page.evaluate('''() => {
+            setActiveJob({id: 'fixture-undo', kind: 'restore', step: 'add', phase: 'interrupted', intent: {kind: 'add_batch'}, sourceId: 'WL', targetId: 'WL', items: [1, 2], itemCount: 2, copied: [], missing: [], error: 'Outcome unknown.'});
+            window.fixtureUndoAnswer = {ok: false, error: 'Outcome unknown.', jobId: 'fixture-undo'};
+        }''')
+        page.get_by_role('button', name='Undo delete', exact=True).click()
+        expect(page.locator('.panel')).to_contain_text('YouTube did not confirm the last request, so it is not known whether any of the videos are back. Nothing was removed.')
     def open_new_playlist(self, page, rows=(0, 1)):
         for index in rows: page.locator('.yt-multiselect-checkbox').nth(index).press('Space')
         page.locator('[data-action=save]').click()
