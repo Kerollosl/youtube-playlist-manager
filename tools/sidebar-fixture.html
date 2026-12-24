@@ -32,7 +32,18 @@
   <section id="feed" hidden></section>
 </main>
 <script>
-  window.chrome = { runtime: { getURL: path => '/' + path, onMessage: { addListener() {} }, sendMessage: async message => ({ok:true,history:[],complete:true,playlistId:message.playlistId,items:[]}) } };
+  // Stands in for the service worker: the real stylesheet, and a small synthetic library for the rail previews.
+  window.fixtureMessages = [];
+  window.fixturePeek = {
+    PEEK: { ok: true, items: [{ videoId: 'abcdefghijk', title: 'Building useful tools', channel: 'Build Notes', duration: '1:30' }, { videoId: 'lmnopqrstuv', title: 'Learning every day', channel: 'Open Classroom', duration: '2:00' }] },
+    PLAYLIST_PEEK: { ok: true, playlists: [{ id: 'PLdemo', title: 'Research notes', count: '12 videos' }, { id: 'PLother', title: 'Cooking', count: '1 video' }] }
+  };
+  window.chrome = { runtime: { getURL: path => '/' + path, onMessage: { addListener() {} }, sendMessage: async message => {
+    window.fixtureMessages.push(message.type);
+    if (message.type === 'STYLES') return { ok: true, css: await (await fetch('/src/ui.css')).text() };
+    if (window.fixturePeek[message.type]) { const reply = window.fixturePeek[message.type]; return typeof reply === 'function' ? reply() : structuredClone(reply); }
+    return {ok:true,history:[],complete:true,playlistId:message.playlistId,items:[]};
+  } } };
   const queryAll = document.querySelectorAll.bind(document);
   document.documentElement.dataset.rowScans = '0';
   document.documentElement.dataset.nativeNavigations = '0';

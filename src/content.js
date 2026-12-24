@@ -465,6 +465,8 @@
     link.addEventListener('click', event => navigateTo(href, event));
     return link;
   }
+  // The list item wraps the anchor. A role on the anchor itself would stop it being announced as a link.
+  function flyoutEntry(link) { const entry = element('div'); entry.setAttribute('role', 'listitem'); entry.append(link); return entry; }
   function onFlyoutResize() { placeFlyout(); }
   function placeFlyout() {
     if (!flyoutAnchor?.isConnected) { closeFlyout(false); return; }
@@ -495,13 +497,12 @@
         link.append(icon, element('span', item.title, 'flyout-label'));
         if (item.count) link.append(element('span', item.count.replace(/\s*videos?$/i, ''), 'flyout-trailing'));
       }
-      link.setAttribute('role', 'listitem');
-      list.append(link);
+      list.append(flyoutEntry(link));
     }
     const all = flyoutLink(kind.href, 'flyout-item flyout-row flyout-all');
     const chevron = element('span', '', 'flyout-icon'); chevron.innerHTML = svg('chevron');
     all.append(chevron, element('span', 'Show all', 'flyout-label'));
-    list.append(all);
+    list.append(flyoutEntry(all));
     return list;
   }
   function renderFlyout(key, state, data) {
@@ -969,7 +970,8 @@
     close.innerHTML = svg('close'); close.setAttribute('aria-label', 'Close panel'); header.append(element('h2', title), close); panel.append(header); panel.focus(); return panel;
   }
   function compactActions(body, label, handler, danger = false) {
-    const foot = element('div', '', 'footer'); foot.append(button('Cancel', closePanel), button(label, handler, `text ${danger ? 'danger' : 'primary'}`)); body.append(foot); return foot;
+    // Cancel leaves by the same door as the close button and Escape: focus goes back to the menu button.
+    const foot = element('div', '', 'footer'); foot.append(button('Cancel', () => { closePanel(); /** @type {HTMLElement} */ (root.querySelector('[data-action="menu"]')).focus(); }), button(label, handler, `text ${danger ? 'danger' : 'primary'}`)); body.append(foot); return foot;
   }
   function deleteSelected(summarized = false) {
     const args = selectionArgs(), capturedScope = scope, count = selected.size;

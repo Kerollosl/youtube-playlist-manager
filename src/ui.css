@@ -178,6 +178,8 @@ button svg {
   background:var(--surface);
   box-shadow:0 4px 18px #0004;
   padding:8px 12px 8px 16px;
+  /* Sized by its text up to the cap. Left to itself a box at left:50% may only use the right half of the screen. */
+  width:max-content;
   max-width:min(460px,calc(100vw - 24px));
   display:flex;
   gap:8px;

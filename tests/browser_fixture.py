@@ -545,6 +545,76 @@ class BrowserFixture(unittest.TestCase):
         page.locator('#yt-quick-sort').click()
         expect(page.locator('.toast .toast-message')).to_have_text('Playlist sorted, longest first. Refresh to see the new order.')
         self.assertEqual(page.evaluate('[window.fixtureSortRequest.sortBy, window.fixtureSortRequest.descending]'), ['duration', True])
+    def open_sidebar(self, width=1280):
+        page = self.browser.new_page(viewport={'width': width, 'height': 850})
+        self.addCleanup(page.close)
+        page.goto(f'http://127.0.0.1:{self.server.server_port}/tools/sidebar-fixture.html')
+        page.locator('.yt-multiselect-sidebar-link').first.wait_for()
+        page.wait_for_function('document.querySelector("#yt-multiselect-tools")?.shadowRoot.adoptedStyleSheets.length > 0')
+        return page
+    def test_flyout_rows_are_links_inside_list_items(self):
+        page = self.open_sidebar()
+        page.locator('.yt-multiselect-sidebar-link[data-yt-multiselect-shortcut=watchLater]').focus()
+        page.keyboard.press('ArrowRight')
+        flyout = page.locator('.flyout')
+        expect(flyout).to_be_visible()
+        # A screen reader must hear "link", so the list item is a wrapper, never the anchor itself.
+        video = flyout.get_by_role('link', name='Building useful tools', exact=False)
+        expect(video).to_be_visible()
+        self.assertEqual(video.get_attribute('href'), '/watch?v=abcdefghijk&list=WL')
+        self.assertIsNone(video.get_attribute('role'))
+        expect(flyout.get_by_role('list')).to_have_count(1)
+        expect(flyout.get_by_role('listitem')).to_have_count(3)
+        self.assertEqual(flyout.get_by_role('listitem').evaluate_all('(items) => items.map(item => [item.tagName, item.querySelectorAll("a").length, item.parentElement.getAttribute("role")])'), [['DIV', 1, 'list']] * 3)
+        expect(flyout.get_by_role('listitem').last.get_by_role('link', name='Show all', exact=True)).to_be_visible()
+        self.assertEqual(flyout.get_by_role('link').count(), 4)
+        # Rows still fill the flyout's width and keep their order for the arrow keys.
+        widths = flyout.locator('.flyout-item').evaluate_all('(rows) => rows.map(row => Math.round(row.getBoundingClientRect().width))')
+        self.assertEqual(len(set(widths)), 1)
+        self.assertEqual(widths[0], round(flyout.locator('.flyout-list').evaluate('node => node.clientWidth')))
+        # Focus starts on the heading link; the arrows walk every link in order and wrap.
+        focused = 'document.querySelector("#yt-multiselect-tools").shadowRoot.activeElement.textContent'
+        self.assertEqual(page.evaluate(focused), 'Watch later')
+        seen = []
+        for _ in range(4):
+            page.keyboard.press('ArrowDown'); seen.append(page.evaluate(focused))
+        self.assertEqual(seen, ['1:30Building useful toolsBuild Notes', '2:00Learning every dayOpen Classroom', 'Show all', 'Watch later'])
+    def test_panel_cancel_returns_focus_to_the_menu_button(self):
+        page = self.open_page()
+        for item, heading in (('Sort playlist', 'Sort playlist'), ('Move in this playlist', None), ('Delete from playlist', None)):
+            with self.subTest(item=item):
+                if heading is None: page.locator('.yt-multiselect-checkbox').first.press('Space')
+                page.locator('[data-action=menu]').click()
+                page.get_by_role('menuitem', name=item, exact=False).press('Enter')
+                cancel = page.locator('.panel').get_by_role('button', name='Cancel', exact=True)
+                cancel.focus()
+                page.keyboard.press('Enter')
+                expect(page.locator('.panel')).to_be_hidden()
+                self.assertEqual(page.evaluate('document.querySelector("#yt-multiselect-tools").shadowRoot.activeElement?.dataset.action ?? null'), 'menu')
+                if heading is None: page.locator('.yt-multiselect-checkbox').first.press('Space')
+    def test_notice_uses_the_available_width_on_a_narrow_screen(self):
+        for width in (360, 320):
+            with self.subTest(width=width):
+                page = self.open_page(width)
+                page.locator('.yt-multiselect-checkbox').first.press('Space')
+                page.locator('[data-action=menu]').click()
+                page.get_by_role('menuitem', name='Copy selection', exact=False).click()
+                toast = page.locator('.toast')
+                expect(toast).to_contain_text('1 video ready to copy to another playlist.')
+                box = toast.bounding_box()
+                # Centred, inside the screen, and as wide as its 12px margins allow before it wraps.
+                self.assertAlmostEqual(box['x'] + box['width'] / 2, width / 2, delta=1)
+                self.assertGreaterEqual(box['x'], 12 - 1)
+                self.assertGreaterEqual(box['width'], width - 24 - 1)
+                # The text keeps a readable measure beside its buttons instead of one word per line.
+                self.assertGreaterEqual(toast.locator('.toast-message').bounding_box()['width'], 80)
+    def test_short_notice_stays_as_narrow_as_its_text(self):
+        page = self.open_page()
+        page.locator('.yt-multiselect-checkbox').first.press('Space')
+        page.locator('[data-action=links]').click()
+        box = page.locator('.toast').bounding_box()
+        self.assertLess(box['width'], 460)
+        self.assertAlmostEqual(box['x'] + box['width'] / 2, 640, delta=1)
     def test_card_click_tint_keyboard_focus_and_stable_menu(self):
         page = self.open_page()
         row = page.locator('ytd-playlist-video-renderer').first
