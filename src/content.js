@@ -801,7 +801,8 @@
   function dialog(title) {
     // A dialog opened from another dialog keeps the first opener, so closing returns focus there.
     const opener = root.activeElement || document.activeElement;
-    if (!backdrop.contains(opener)) dialogFocus = menu.contains(opener) ? root.querySelector('[data-action="menu"]') : opener;
+    // Its focused button may be disabled by now, which drops focus, so ask whether a dialog is open.
+    if (backdrop.hidden) dialogFocus = menu.contains(opener) ? root.querySelector('[data-action="menu"]') : opener;
     headerConfigButton?.setAttribute('aria-expanded', 'false'); showMenu(false); backdrop.replaceChildren(); backdrop.hidden = false;
     const body = element('section', '', 'dialog'); body.setAttribute('role', 'dialog'); body.setAttribute('aria-modal', 'true'); body.setAttribute('aria-label', title); body.tabIndex = -1; const header = element('div', '', 'dialog-header'), close = button('', closeDialog, 'icon'); close.innerHTML = svg('close'); close.setAttribute('aria-label', 'Close dialog'); header.append(element('h2', title), close); body.append(header); backdrop.append(body); body.focus(); return body;
   }

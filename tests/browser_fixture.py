@@ -436,6 +436,14 @@ class BrowserFixture(unittest.TestCase):
         page.get_by_role('button', name='Clear history', exact=True).focus()
         page.keyboard.press('Enter')
         expect(dialog).to_have_attribute('aria-label', 'Clear history?')
+        # A real reply takes long enough for the browser to drop focus from the disabled button.
+        page.evaluate('''() => {
+            const original = chrome.runtime.sendMessage;
+            chrome.runtime.sendMessage = async message => {
+                if (message.type === 'CLEAR_HISTORY') await new Promise(resolve => setTimeout(resolve, 150));
+                return original(message);
+            };
+        }''')
         page.get_by_role('button', name='Clear', exact=True).focus()
         page.keyboard.press('Enter')
         expect(dialog).to_contain_text('No saved operations yet.')
