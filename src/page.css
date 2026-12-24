@@ -108,7 +108,7 @@ html[dark] #yt-watch-later-controls {
 @media (max-width:1200px) {
   #yt-watch-later-controls .yt-watch-later-sync span,#yt-watch-later-controls .yt-quick-sort span { display:none; }
   #yt-watch-later-controls .yt-watch-later-sync,#yt-watch-later-controls .yt-quick-sort { width:44px; padding:0; }
-  #yt-watch-later-controls { margin-inline:0; }
+  #yt-watch-later-controls { margin-inline:8px 0; }
 }
 /* Labeled shortcuts in the compact rail. YouTube's own entries are 48px wide from
    x=12; ours are 64px and pulled 8px left so they share the same center line and the
@@ -155,7 +155,41 @@ ytd-mini-guide-renderer .yt-multiselect-sidebar-link:focus-visible {
   outline:2px solid var(--yt-spec-call-to-action,#065fd4);
   outline-offset:-2px;
 }
-ytd-mini-guide-renderer #items:has(> .yt-multiselect-sidebar-link) {
+/* YouTube's own rail entries keep their names hidden. Show them and size the entries
+   like ours, so every item has a label and the same spacing. */
+ytd-mini-guide-renderer ytd-mini-guide-entry-renderer {
+  width:64px!important;
+  margin-inline-start:-8px!important;
+}
+ytd-mini-guide-renderer ytd-mini-guide-entry-renderer,
+ytd-mini-guide-renderer ytd-mini-guide-entry-renderer::before,
+ytd-mini-guide-renderer ytd-mini-guide-entry-renderer div { border-radius:12px!important; }
+ytd-mini-guide-renderer ytd-mini-guide-entry-renderer #endpoint {
+  flex-direction:column!important;
+  align-items:center!important;
+  justify-content:center!important;
+  gap:2px;
+  width:64px!important;
+  height:56px!important;
+  padding:0!important;
+  border-radius:12px!important;
+}
+ytd-mini-guide-renderer ytd-mini-guide-entry-renderer .title {
+  display:block!important;
+  max-width:60px;
+  margin:0!important;
+  overflow:hidden;
+  white-space:nowrap;
+  text-overflow:ellipsis;
+  font:400 10px/14px Roboto,Arial,sans-serif!important;
+}
+/* The name is always visible now, so YouTube's hover tooltip only repeats it. */
+ytd-mini-guide-renderer ytd-mini-guide-entry-renderer tp-yt-paper-tooltip { display:none!important; }
+/* overflow-y:auto also clips sideways, and the rail pads #items to 48px, which would
+   cut our wider labels. Stretch the scroll box across the full rail and pad it back. */
+ytd-mini-guide-renderer #items {
+  margin-inline:-12px;
+  padding-inline:12px;
   max-height:100%;
   overflow-y:auto;
   scrollbar-width:none;
