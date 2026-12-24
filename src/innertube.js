@@ -149,7 +149,7 @@
   }
   if (root.document?.addEventListener) {
     root.document.addEventListener('yt-multiselect-navigate', (event) => {
-      const endpoint = navigationEndpoint(event.detail);
+      const endpoint = navigationEndpoint(/** @type {CustomEvent<string>} */ (event).detail);
       const app = root.document.querySelector('ytd-app');
       if (endpoint && app) app.dispatchEvent(new root.CustomEvent('yt-navigate', { bubbles: true, composed: true, detail: { endpoint } }));
     });

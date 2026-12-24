@@ -4,6 +4,25 @@ A custom Chrome extension that works directly inside YouTube. Selection controls
 
 ## Features
 
+### Version 1.10.0
+
+- **NotebookLM**: **More → NotebookLM** opens NotebookLM, creates a notebook and adds the selected links, 50 per notebook. It runs on `https://notebook.google.com/` only when you choose it.
+- The History, Playlists and Watch later rail shortcuts match YouTube’s compact rail and keep their labels; the search box no longer overlaps the Sync and settings buttons in narrow windows.
+
+Since that release, in the same version:
+
+- **Undo last sort**: after a sort, **Undo** in the notice or **More → Undo last sort…** puts the videos back in the order they had before. It restores order only, runs as an ordinary verified operation, and refuses if videos were added or removed since. Any later operation on any playlist withdraws the offer.
+- **Sort playlist** adds **Current order, reversed** and **Random (shuffle)**. Both need the usual confirmation. Quick Sort stays longest first.
+- **Select** in the menu: **Select duplicates** (every repeat of a video; the first copy stays unselected), **Select unavailable videos**, and **Invert selection**. Each only selects; nothing changes until you choose an action.
+- **Quick Sort and the first read show progress**: “Reading playlist…”, then moves counted as they are verified, with **Stop**. Stop takes effect between batches; changes already made are kept and reported.
+- **History** keeps the last 10 operations and at most about 4 MB of backups, dropping the oldest first. **Clear history** in the history dialog removes them all after a confirmation; an operation that is running or waiting for review keeps its backups.
+- Closing the save-then-remove prompt any way (Escape, a click elsewhere, navigating) keeps the videos and frees the next operation, as **Keep here** does.
+- Ctrl/Cmd+C leaves highlighted page text to the browser instead of copying the selected links. Select all works on playlists that contain an entry without a usable video ID. Counts read correctly for one item.
+- A failed playlist page is retried in place rather than discarding the whole read, and each rate-limited attempt gets its own time limit.
+- Long playlists: one press walks the rows once instead of up to four times.
+- **Watch Later sync** reads all of Watch Later, not only its first 100 videos, so videos further down are neither added again nor reported as missing. A playlist whose feed cannot be read (deleted or private, for example) no longer holds back the others: it keeps its own place and is picked up from there when it answers again. When the sync has to open YouTube in a background tab and that tab does not finish loading within 25 seconds, the sync ends with a message instead of staying “in progress”.
+- Flyout rows are announced as links, **Cancel** in the sort, move and delete panels returns focus to the menu button, and notices use the available width on narrow screens.
+
 ### Version 1.9.0
 
 - **Rail flyouts**: hover **Watch later** or **Playlists** in the left rail (YouTube's entry or ours) to preview the list in a panel styled like YouTube's own menus. Watch later shows its first 20 videos with thumbnails and duration badges; click one to play it inside Watch later. Playlists lists your library with video counts; click one to open its playlist page. **Show all** and the panel title open the full page. Cmd/Ctrl-click opens a new tab. Keyboard: focus the rail entry and press Right Arrow; Escape or Left Arrow closes.
@@ -78,11 +97,11 @@ Each batch is journaled before the request, sent once, and checked with read-onl
 
 ## Recovery and limits
 
-Operation checkpoints and the last 10 operation backups stay in local extension storage. Download important backups to keep them outside Chrome. Uninstalling the extension or clearing its storage removes those local records.
+Operation checkpoints and the last 10 operation backups stay in local extension storage. Backups together are kept under about 4 MB, so on very long playlists fewer than 10 may remain; the oldest go first. **Clear history** removes them all. Download important backups to keep them outside Chrome. Uninstalling the extension or clearing its storage removes those local records.
 
 When an operation needs attention, use **Review** in its notice or click the toolbar’s **Save** button. Routine recovery/history and performance entries are hidden from the action menu.
 
-Backups preserve video links and the original playlist contents. Restoring videos from links does not restore unavailable videos or the original occurrence IDs, and may require reordering. There is no automatic undo that claims to recover everything.
+Backups preserve video links and the original playlist contents. Restoring videos from links does not restore unavailable videos or the original occurrence IDs, and may require reordering. There is no automatic undo that claims to recover everything. **Undo last sort** restores order only, for the most recent sort, and only while the playlist still holds the same videos.
 
 YouTube's web playlist interfaces are undocumented and can change. Watch Later is unavailable through the supported YouTube Data API. This extension deliberately disables changes if it cannot identify exact playlist occurrences or complete a scan. Link copying works from loaded rows even when playlist editing is unavailable.
 
@@ -108,9 +127,13 @@ Node.js 22 or later. No third-party runtime dependencies.
 npm test
 npm run validate
 npm run benchmark
+npm ci && npm run typecheck          # TypeScript checks the JSDoc types; development only
+python tests/browser_fixture.py      # needs Python with Playwright and its Chromium
 ```
 
-Tests cover exact duplicate occurrences, scoped pagination, modern empty playlist identity and ownership, account changes, lost responses, durable Cut/Save behavior, failed copies, storage failure before writes, and top/bottom/custom ordering across multiple batches. Browser fixtures verify full-card selection, the compact action menu, saved Cut selections, themes, narrow layouts, link format, group dragging, and native moves after deactivation. Live playlist mutations still require smoke testing after loading the extension, using a disposable playlist.
+`npm run validate` also checks that `scripts/package.sh` packages exactly the files in `src/`. CI runs all of the above except the benchmark.
+
+Tests cover exact duplicate occurrences, scoped pagination, modern empty playlist identity and ownership, account changes, lost responses, durable Cut/Save behavior, failed copies, storage failure before writes, and top/bottom/custom ordering across multiple batches. Browser fixtures verify full-card selection, the compact action menu, saved Cut selections, themes, narrow layouts, link format, group dragging, and native moves after deactivation; `tools/sidebar-fixture.html` covers the rail shortcuts and their flyouts. Live playlist mutations still require smoke testing after loading the extension, using a disposable playlist.
 
 Sources: [Original interface](https://chromewebstore.google.com/detail/multiselect-for-youtube/gpgbiinpmelaihndlegbgfkmnpofgfei), [Chrome content scripts](https://developer.chrome.com/docs/extensions/develop/concepts/content-scripts), [Watch Later API limitation](https://developers.google.com/youtube/v3/docs/playlistItems/list), [YouTube.js playlist action reference](https://github.com/LuanRT/YouTube.js/blob/main/src/core/managers/PlaylistManager.ts).
 

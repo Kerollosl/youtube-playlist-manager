@@ -579,6 +579,159 @@ class BrowserFixture(unittest.TestCase):
         for _ in range(4):
             page.keyboard.press('ArrowDown'); seen.append(page.evaluate(focused))
         self.assertEqual(seen, ['1:30Building useful toolsBuild Notes', '2:00Learning every dayOpen Classroom', 'Show all', 'Watch later'])
+    def rail(self, page):
+        return page.locator('ytd-mini-guide-renderer #items > *').evaluate_all('(entries) => entries.map(entry => (entry.matches("a") ? entry : entry.querySelector("a")).textContent.replace(/^[^A-Za-z]+/, ""))')
+    def test_sidebar_shortcuts_sit_above_you_and_follow_youtube_rerenders(self):
+        page = self.open_sidebar()
+        order = ['Home', 'Shorts', 'Subscriptions', 'History', 'Playlists', 'Watch later', 'You']
+        self.assertEqual(self.rail(page), order)
+        ours = page.locator('.yt-multiselect-sidebar-link')
+        self.assertEqual(ours.evaluate_all('(links) => links.map(link => [link.getAttribute("href"), link.getAttribute("aria-label"), link.querySelector("svg") !== null])'),
+            [['/feed/history', 'History', True], ['/feed/playlists', 'Playlists', True], ['/playlist?list=WL', 'Watch later', True]])
+        # YouTube rebuilds the rail and leaves ours at the end: they go back above You, once each.
+        page.locator('#rerender').click()
+        page.wait_for_function('document.querySelector("ytd-mini-guide-renderer #items").lastElementChild.textContent.includes("You")')
+        self.assertEqual(self.rail(page), order)
+        # When YouTube shows its own entries, ours step aside instead of doubling them.
+        page.locator('#native').click()
+        expect(ours).to_have_count(0)
+        self.assertEqual(self.rail(page), ['Home', 'Shorts', 'Subscriptions', 'History', 'Playlists', 'Watch Later', 'You'])
+        page.locator('#native').click()
+        expect(ours).to_have_count(3)
+        self.assertEqual(self.rail(page), order)
+    def test_sidebar_shortcut_uses_youtube_navigation_and_marks_the_current_page(self):
+        page = self.open_sidebar()
+        page.evaluate('window.stillTheSamePage = true')
+        playlists = page.locator('.yt-multiselect-sidebar-link[data-yt-multiselect-shortcut=playlists]')
+        playlists.click()
+        page.wait_for_url('**/feed/playlists')
+        # The mounted native entry did the navigation: no reload, one router call.
+        self.assertTrue(page.evaluate('window.stillTheSamePage'))
+        self.assertEqual(page.evaluate('document.documentElement.dataset.nativeNavigations'), '1')
+        expect(playlists).to_have_attribute('aria-current', 'page')
+        self.assertEqual(page.locator('.yt-multiselect-sidebar-link[aria-current]').count(), 1)
+        page.locator('#home').click()
+        expect(playlists).not_to_have_attribute('aria-current', 'page')
+        # A modified click stays an ordinary link for the browser to open elsewhere.
+        page.evaluate('document.querySelector(".yt-multiselect-sidebar-link").addEventListener("click", event => { window.modifiedClickLeftAlone = !event.defaultPrevented; event.preventDefault(); })')
+        page.locator('.yt-multiselect-sidebar-link').first.click(modifiers=['Control'])
+        self.assertTrue(page.evaluate('window.modifiedClickLeftAlone'))
+        self.assertEqual(page.evaluate('document.documentElement.dataset.nativeNavigations'), '1')
+    def test_flyout_opens_after_a_hover_delay_loads_once_and_closes_when_the_pointer_leaves(self):
+        page = self.open_sidebar()
+        link = page.locator('.yt-multiselect-sidebar-link[data-yt-multiselect-shortcut=watchLater]')
+        flyout = page.locator('.flyout')
+        peeks = 'window.fixtureMessages.filter(type => type === "PEEK").length'
+        # Passing over the rail fetches nothing. Positions are measured first so the two
+        # moves are back to back, well inside the 200 ms the hover has to last.
+        centre = lambda box: (box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
+        on_link, away = centre(link.bounding_box()), centre(page.locator('h1').bounding_box())
+        page.mouse.move(*on_link); page.mouse.move(*away)
+        page.wait_for_timeout(350)
+        expect(flyout).to_be_hidden()
+        self.assertEqual(page.evaluate(peeks), 0)
+        link.hover()
+        expect(flyout).to_be_visible()
+        expect(page.get_by_role('region', name='Watch later')).to_be_visible()
+        expect(flyout.locator('.flyout-video')).to_have_count(2)
+        self.assertEqual(page.evaluate('document.documentElement.hasAttribute("data-yt-multiselect-flyout")'), True)
+        # It opens beside the entry it belongs to and stays inside the window.
+        anchor, panel = link.bounding_box(), flyout.bounding_box()
+        self.assertAlmostEqual(panel['x'], anchor['x'] + anchor['width'] + 8, delta=1)
+        self.assertGreaterEqual(panel['y'], 8)
+        self.assertLessEqual(panel['y'] + panel['height'], 850 - 8 + 1)
+        # Moving from the entry into the flyout keeps it open.
+        page.mouse.move(*centre(flyout.locator('.flyout-video').first.bounding_box()))
+        page.wait_for_timeout(400)
+        expect(flyout).to_be_visible()
+        page.mouse.move(*away)
+        expect(flyout).to_be_hidden()
+        self.assertEqual(page.evaluate('document.documentElement.hasAttribute("data-yt-multiselect-flyout")'), False)
+        # A second look within a minute reuses the answer.
+        link.hover()
+        expect(flyout.locator('.flyout-video')).to_have_count(2)
+        self.assertEqual(page.evaluate(peeks), 1)
+        # Another rail entry takes over at once; Playlists then shows its own list.
+        page.locator('.yt-multiselect-sidebar-link[data-yt-multiselect-shortcut=playlists]').hover()
+        expect(page.get_by_role('region', name='Playlists')).to_be_visible()
+        self.assertEqual(flyout.locator('.flyout-row').evaluate_all('(rows) => rows.map(row => [row.getAttribute("href"), row.querySelector(".flyout-label").textContent, row.querySelector(".flyout-trailing")?.textContent ?? null])'),
+            [['/playlist?list=PLdemo', 'Research notes', '12'], ['/playlist?list=PLother', 'Cooking', '1'], ['/feed/playlists', 'Show all', None]])
+        page.locator('ytd-mini-guide-renderer a.native-link').first.hover()
+        expect(flyout).to_be_hidden()
+    def test_flyout_keyboard_closes_back_to_the_rail_and_rows_use_youtube_navigation(self):
+        page = self.open_sidebar()
+        link = page.locator('.yt-multiselect-sidebar-link[data-yt-multiselect-shortcut=playlists]')
+        flyout = page.locator('.flyout')
+        for key in ('Escape', 'ArrowLeft'):
+            with self.subTest(key=key):
+                link.focus()
+                page.keyboard.press('ArrowRight')
+                expect(flyout.locator('.flyout-row')).to_have_count(3)
+                page.keyboard.press('ArrowUp')
+                self.assertEqual(page.evaluate('document.querySelector("#yt-multiselect-tools").shadowRoot.activeElement.textContent'), 'Show all')
+                page.keyboard.press(key)
+                expect(flyout).to_be_hidden()
+                self.assertEqual(page.evaluate('document.activeElement.dataset.ytMultiselectShortcut'), 'playlists')
+        # Other keys on the rail are left to YouTube.
+        page.keyboard.press('ArrowDown')
+        expect(flyout).to_be_hidden()
+        page.keyboard.press('ArrowRight')
+        page.evaluate('document.addEventListener("yt-multiselect-navigate", event => { window.navigated = event.detail; history.pushState(null, "", event.detail); })')
+        flyout.get_by_role('link', name='Research notes', exact=False).click()
+        expect(flyout).to_be_hidden()
+        self.assertEqual(page.evaluate('window.navigated'), f'http://127.0.0.1:{self.server.server_port}/playlist?list=PLdemo')
+    def test_flyout_empty_and_failed_states_and_a_failure_is_not_cached(self):
+        page = self.open_sidebar()
+        flyout = page.locator('.flyout')
+        page.evaluate('window.fixturePeek.PEEK = { ok: true, items: [] }')
+        page.locator('.yt-multiselect-sidebar-link[data-yt-multiselect-shortcut=watchLater]').focus()
+        page.keyboard.press('ArrowRight')
+        expect(flyout.locator('.flyout-note')).to_have_text('No videos in Watch later.')
+        expect(flyout.get_by_role('link', name='Show all', exact=True)).to_be_visible()
+        page.keyboard.press('Escape')
+        page.evaluate('window.fixturePeek.PLAYLIST_PEEK = () => ({ ok: false, error: "Sign in to YouTube before managing playlists." })')
+        playlists = page.locator('.yt-multiselect-sidebar-link[data-yt-multiselect-shortcut=playlists]')
+        playlists.focus()
+        page.keyboard.press('ArrowRight')
+        expect(flyout.locator('.flyout-note')).to_have_text('Couldn’t load Playlists.')
+        expect(flyout.get_by_role('link', name='Playlists', exact=True)).to_be_focused()
+        page.keyboard.press('Escape')
+        # The next try asks again and shows the list.
+        page.evaluate('window.fixturePeek.PLAYLIST_PEEK = { ok: true, playlists: [{ id: "PLdemo", title: "Research notes", count: "12 videos" }] }')
+        page.keyboard.press('ArrowRight')
+        expect(flyout.locator('.flyout-row')).to_have_count(2)
+        self.assertEqual(page.evaluate('window.fixtureMessages.filter(type => type === "PLAYLIST_PEEK").length'), 2)
+    def test_flyout_follows_the_page_theme(self):
+        page = self.open_sidebar()
+        link = page.locator('.yt-multiselect-sidebar-link[data-yt-multiselect-shortcut=watchLater]')
+        colors = []
+        for _ in range(2):
+            link.focus()
+            page.keyboard.press('ArrowRight')
+            expect(page.locator('.flyout .flyout-video')).to_have_count(2)
+            colors.append(page.locator('.flyout').evaluate('node => getComputedStyle(node).backgroundColor'))
+            page.keyboard.press('Escape')
+            page.locator('#theme').click()
+            page.wait_for_function('document.querySelector("#yt-multiselect-tools").dataset.theme === (document.documentElement.hasAttribute("dark") ? "dark" : "light")')
+        self.assertNotEqual(colors[0], colors[1])
+    def test_feed_rerenders_wire_rows_promptly_without_rescanning_the_page(self):
+        page = self.open_sidebar()
+        page.locator('#yt-multiselect-toggle').click()
+        scans = lambda: int(page.evaluate('document.documentElement.dataset.rowScans'))
+        before = scans()
+        # A hundred feed tiles arriving at once cost one pass, not one per tile.
+        page.locator('#feed-render').click()
+        page.wait_for_timeout(400)
+        self.assertLessEqual(scans() - before, 2)
+        # A row that keeps re-rendering is still wired while the renders go on,
+        # and its twenty renders are batched into a few passes.
+        settled = scans()
+        page.locator('#burst').click()
+        page.wait_for_function('document.documentElement.dataset.burstDone === "true"')
+        self.assertLess(scans() - settled, 15)
+        wired = page.evaluate('document.documentElement.dataset.firstWiredMs')
+        self.assertTrue(wired and int(wired) < 600, wired)
+        self.assertEqual(page.locator('#feed ytd-video-renderer .yt-multiselect-checkbox').count(), 1)
     def test_panel_cancel_returns_focus_to_the_menu_button(self):
         page = self.open_page()
         for item, heading in (('Sort playlist', 'Sort playlist'), ('Move in this playlist', None), ('Delete from playlist', None)):

@@ -12,6 +12,9 @@ jobs:
           node-version: '22'
       - run: npm test
       - run: npm run validate
+      # The only step that needs node_modules: TypeScript checks the JSDoc types in src/.
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:

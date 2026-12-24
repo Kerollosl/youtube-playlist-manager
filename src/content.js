@@ -985,7 +985,7 @@
     const keepAll = () => { closePanel(); deselect(); };
     foot.firstChild.replaceWith(button('Keep', keepAll));
     const close = button('', keepAll, 'icon'); close.innerHTML = svg('close'); close.setAttribute('aria-label', 'Close and keep videos');
-    body.querySelector('.dialog-header button').replaceWith(close);
+    body.querySelector('.dialog-header button')?.replaceWith(close);
   }
   async function stopOperation() {
     const id = operationStatus.activeJob?.id;
@@ -1101,7 +1101,7 @@
   function targetPlaylist(value) { try { return new URL(value).searchParams.get('list'); } catch { return /^(WL|LL|PL[A-Za-z0-9_-]+|UU[A-Za-z0-9_-]+|OLAK5uy_[A-Za-z0-9_-]+)$/.test(value) ? value : null; } }
   function pasteDialog() { return saveDialog(); }
   // After a save or move, offer the destination as a link that stays until dismissed.
-  function savedNotice(job, text, secondary = null) {
+  function savedNotice(job, text, secondary = /** @type {{ text: string, action: () => any } | null} */ (null)) {
     if (job?.targetId) notice(text, `Go to ${job.targetBefore?.title || 'playlist'}`, `/playlist?list=${encodeURIComponent(job.targetId)}`, true, 'status', secondary);
     else announce(text);
   }
