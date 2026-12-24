@@ -799,6 +799,7 @@
     const total = job.itemCount ?? job.items?.length ?? 0, done = job.copied?.length || 0, missing = job.missing?.length || 0;
     const count = !done ? total === 1 ? 'The video is not' : `None of the ${total} videos are` : done === total ? done === 1 ? 'The video is' : `${done === 2 ? 'Both' : `All ${done}`} videos are` : `${done} of ${total} videos ${done === 1 ? 'is' : 'are'}`;
     if (job.phase !== 'completed') return job.step === 'order' ? `${count} back in the playlist. Restoring ${done === 1 ? 'its place' : 'their places'} stopped before it finished.`
+      : job.intent && !done ? `YouTube did not confirm the last request, so it is not known whether ${total === 1 ? 'the video is' : 'any of the videos are'} back. Nothing was removed.`
       : `${count} back${done ? ', but not in place yet' : ''}. ${job.intent ? 'YouTube did not confirm the last request, so more may have arrived. ' : ''}Nothing was removed.`;
     return `${count} back${done && !job.inPlace ? ' at the end of the playlist' : ''}.${missing ? ` YouTube did not add ${done ? missing === 1 ? 'the other one' : `the other ${missing}` : total === 1 ? 'it' : 'them'}; ${missing === 1 ? 'it' : 'they'} may be private or deleted now.` : ''}`;
   }

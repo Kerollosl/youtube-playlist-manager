@@ -4,7 +4,7 @@ import { youtubeCommand } from './youtube-api.js';
 import { youtubeRefresh } from './youtube-view.js';
 import { saveJob, archiveJob, hydrateJobs, discardJob, clearHistory, undoable, STORAGE_FULL } from './job-store.js';
 import { measure, newTimings } from './timings.js';
-import { assertAccount, exactItems, copyItems, addedCounts, removeItems, assertCopied, counts, reorderPlan, sortPlan, orderPlan, reorderItems, assertPickBasis, restorePlan, restoreItems, restoredEntries, restoredOrder, sameEntries } from './operations.js';
+import { assertAccount, exactItems, copyItems, addedCounts, removeItems, assertCopied, counts, reorderPlan, sortPlan, orderPlan, reorderItems, assertPickBasis, restorePlan, restoreItems, restoredEntries, restoredOrder, fromBeforeAdds, sameEntries } from './operations.js';
 
 let busy = false;
 /** @type {{ jobId: string | null, stopRequested: boolean } | null} */
@@ -288,7 +288,9 @@ async function run(message) {
         if (storageFull(error)) refuse('the extension’s storage is full. Clearing the history would also delete the backup this undo needs, so download that backup first.');
         throw error;
       }
-      const io = makeIO(message.tabId, job), after = await restoreItems(job, io), entries = restoredEntries(job, after);
+      const io = makeIO(message.tabId, job), gone = new Set(removal.removed);
+      const after = await restoreItems(job, io, gone);
+      const entries = restoredEntries(job, after);
       // An add that YouTube showed late counts: the last read decides, not the first impression.
       if (job.copied.some(id => !entries.has(job.items.find(item => item.setVideoId === id).videoId))) throw new Error('The playlist changed while videos were being put back. Stopped; nothing was removed.');
       job.copied = job.items.filter(item => entries.has(item.videoId)).map(item => item.setVideoId);
@@ -309,7 +311,7 @@ async function run(message) {
           delete job.sourceBefore; Object.assign(job, { step: 'add', inPlace: false });
           throw error;
         }
-        await reorderItems(job, plan, io);
+        await reorderItems(job, plan, io, snapshot => fromBeforeAdds(job, snapshot, gone));
       }
       job.phase = 'completed';
       await archive(job);

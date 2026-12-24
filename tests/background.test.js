@@ -1138,6 +1138,9 @@ test('undoing a delete of every video starts from an empty playlist, which YouTu
 });
 const gone = 'v0000000001';
 const adds = command => (command.actions || [command.action]).map(action => action.addedVideoId).filter(Boolean);
+const refusal = () => [{ result: { ok: false, error: 'YouTube rejected the request (400). Refresh before retrying.', refused: true } }];
+// The next `count` reads are answered from an earlier state of the playlist.
+const oldReads = (items, count) => { const old = clone(items); readResult = command => ({ ok: true, ...clone(playlists[command.playlistId]), fingerprint: fingerprints, ...(count-- > 0 ? { items: clone(old) } : {}) }); };
 for (const [name, answer] of [
   ['refuses it', () => [{ result: { ok: false, error: 'YouTube rejected the request (400). Refresh before retrying.', refused: true } }]],
   ['says yes but leaves it out', () => [{ result: { ok: true } }]]
@@ -1150,17 +1153,47 @@ for (const [name, answer] of [
   assert.deepEqual(videos(), before.filter(entry => entry.videoId !== gone).map(entry => entry.videoId));
   assert.equal(new Set(sent).size, sent.length); assert.equal(sent.length, 3);
 });
-test('a long undo groups its adds, sends each video once, and loses only the refused request', async () => {
-  const { id } = await deleted(Array.from({ length: 120 }, (_, i) => i), { count: 121 });
-  const sent = [], sizes = [];
+test('a long undo groups its adds, and sends the videos of a refused request again one at a time', async () => {
+  const { before, id } = await deleted(Array.from({ length: 120 }, (_, i) => i), { count: 121 });
+  const requests = [], accepted = [];
   const result = await withEdits((command, pass) => {
-    const ids = adds(command); if (ids.length) { sent.push(...ids); sizes.push(ids.length); }
-    return ids.includes(gone) ? [{ result: { ok: false, error: 'No.', refused: true } }] : pass();
+    const ids = adds(command); if (ids.length) requests.push(ids);
+    if (ids.includes(gone)) return refusal();
+    accepted.push(...ids); return pass();
   }, () => undoDelete(id));
   assert.equal(result.ok, true, result.error);
-  assert.equal(sizes.length, 40); assert.ok(sizes.every(size => size === 3)); assert.equal(new Set(sent).size, 120);
-  assert.deepEqual(result.job.missing, ['entry-0', 'entry-1', 'entry-2']); assert.equal(result.job.copied.length, 117);
-  assert.deepEqual(videos(), Array.from({ length: 118 }, (_, i) => `v${String(i + 3).padStart(10, '0')}`));
+  assert.deepEqual(requests.filter(ids => ids.length === 1), [0, 1, 2].map(index => [before[index].videoId]));
+  assert.equal(requests.length, 43); assert.ok(requests.every(ids => [1, 3].includes(ids.length)));
+  assert.equal(new Set(accepted).size, accepted.length); assert.equal(accepted.length, 119);
+  assert.deepEqual(result.job.missing, ['entry-1']); assert.equal(result.job.copied.length, 119); assert.equal(result.job.inPlace, true);
+  assert.deepEqual(videos(), before.map(entry => entry.videoId).filter(videoId => videoId !== gone));
+});
+test('only a certain refusal is sent again, only for videos that are absent, and never after a rate limit', async () => {
+  const all = Array.from({ length: 60 }, (_, i) => i);
+  // Accepted but left out, refused yet present, and refused for being too fast.
+  for (const how of ['silent', 'present', 'limited']) {
+    const { id } = await deleted(all, { count: 61 }), sent = [];
+    const result = await withEdits(async (command, pass) => {
+      const ids = adds(command); sent.push(...ids);
+      if (!ids.includes(gone)) return pass();
+      if (how === 'silent') return [{ result: { ok: true } }];
+      if (how === 'present') { await pass(); return refusal(); }
+      return [{ result: { ok: false, error: 'YouTube request failed (HTTP 429). Refresh before retrying.', refused: true } }];
+    }, () => undoDelete(id));
+    assert.equal(new Set(sent).size, sent.length, how);
+    if (how === 'limited') { assert.equal(result.ok, false); assert.match(result.error, /429/); assert.equal(sent.length, 2); continue; }
+    assert.equal(result.ok, true, result.error); assert.equal(result.job.missing.length, how === 'silent' ? 2 : 0);
+  }
+});
+test('an undo can be stopped before the videos of a refused request are tried again', async () => {
+  const { id } = await deleted(Array.from({ length: 60 }, (_, i) => i), { count: 61 }); let requests = 0;
+  const result = await withEdits(async (command, pass) => {
+    if (++requests === 10) await send({ type: 'STOP', jobId: data.activeJob.id });
+    return adds(command).includes(gone) ? refusal() : pass();
+  }, () => undoDelete(id));
+  assert.equal(result.stopped, true, result.error); assert.equal(requests, 10);
+  // The two that were refused together have not been tried alone, so neither is called missing.
+  assert.deepEqual([result.job.copied.length, result.job.missing, result.job.intent], [18, [], null]);
 });
 test('when YouTube adds none of them the playlist is as the delete left it, and the undo can be tried later', async () => {
   const { before, id, undo } = await deleted([1, 2]), left = order();
@@ -1200,6 +1233,54 @@ test('being rate limited ends the adding instead of blaming the videos', async (
   const { id } = await deleted([0, 1, 2]); let sent = 0;
   const result = await withEdits(() => { sent++; return [{ result: { ok: false, error: 'YouTube request failed (HTTP 429). Refresh before retrying.', refused: true } }]; }, () => undoDelete(id));
   assert.equal(result.ok, false); assert.match(result.error, /429/); assert.equal(sent, 1); assert.equal(data.activeJob.phase, 'interrupted');
+});
+for (const [answer, reads] of [['accepted', 1], ['accepted', 9], ['refused', 1], ['refused', 9], ['lost', 1], ['lost', 9]]) test(`a read from before the delete is not a returned video: adds ${answer}, ${reads} old reads`, async () => {
+  // One deleted entry was unavailable: it is in the old read too, and is not part of the undo.
+  const { before, id, undo } = await deleted([1, 3, 4], { change: items => { items[4].playable = false; } });
+  let first = true;
+  const result = await withEdits((_, pass) => {
+    if (first) oldReads(before, reads); first = false;
+    return answer === 'accepted' ? pass() : answer === 'refused' ? refusal() : [{ result: { ok: false, error: 'YouTube request interrupted; outcome is unknown. Refresh before retrying.' } }];
+  }, () => undoDelete(id));
+  if (reads === 1 && answer === 'accepted') {
+    assert.equal(result.ok, true, result.error); assert.deepEqual([result.job.copied.length, result.job.missing.length, result.job.inPlace], [2, 0, true]);
+    assert.deepEqual(videos(), before.filter((_, index) => index !== 4).map(entry => entry.videoId)); return;
+  }
+  assert.equal(result.ok, false);
+  if (reads === 1 && answer === 'refused') { assert.match(result.error, /^Nothing was put back: YouTube did not add any of the 2 videos/); assert.deepEqual(data.undoSort, undo); return; }
+  assert.match(result.error, answer === 'lost' ? /outcome is unknown/ : /still shows this playlist as it was before the delete/);
+  // Nothing was seen, so nothing is called back or missing, and the open request stays on record.
+  assert.deepEqual([data.activeJob.phase, data.activeJob.step, data.activeJob.copied, data.activeJob.missing, data.activeJob.intent.kind], ['interrupted', 'add', [], [], 'add_batch']);
+  assert.equal(edits.length, answer === 'accepted' ? 2 : 0);
+});
+test('a read from before the last adds does not end the undo', async () => {
+  // Eleven videos are two groups. The second is one video, refused, and the read after it is older than the first group's last add.
+  const { id } = await deleted(Array.from({ length: 11 }, (_, i) => i), { count: 12 });
+  const result = await withEdits(async (command, pass) => {
+    if (adds(command)[0] !== 'v0000000010') return pass();
+    oldReads(playlists.WL.items.slice(0, -1), 1); return refusal();
+  }, () => undoDelete(id));
+  assert.equal(result.ok, true, result.error); assert.deepEqual(result.job.missing, ['entry-10']); assert.equal(result.job.copied.length, 10); assert.equal(result.job.inPlace, true);
+});
+for (const state of ['before the delete', 'before the adds', 'between the adds']) test(`a read from ${state} does not end the reordering of an undo`, async () => {
+  for (const reads of [1, 9]) {
+    const { before, id } = await deleted([1, 3]), left = clone(playlists.WL.items);
+    const result = await withEdits(async (command, pass) => {
+      if (!adds(command).length) oldReads(state === 'before the delete' ? before : state === 'before the adds' ? left : playlists.WL.items.slice(0, -1), reads);
+      return pass();
+    }, () => undoDelete(id));
+    assert.deepEqual(videos(), before.map(entry => entry.videoId)); assert.equal(kinds().filter(kind => kind === 'ACTION_MOVE_VIDEO_AFTER').length, 2);
+    if (reads === 1) { assert.equal(result.ok, true, result.error); assert.equal(result.job.inPlace, true); continue; }
+    // It never settled: the order is not claimed, and the videos are still known to be back.
+    assert.equal(result.ok, false); assert.match(result.error, /order could not be verified/);
+    assert.deepEqual([data.activeJob.step, data.activeJob.copied.length, data.activeJob.intent.kind], ['order', 2, 'reorder_batch']);
+  }
+});
+test('an ordinary sort still stops at once when a read has lost a video', async () => {
+  reset(); playlists.WL.items = titled(6); let after = 0;
+  const result = await withEdits(async (_, pass) => { const answer = await pass(); oldReads(playlists.WL.items.slice(0, -1), 1); const read = readResult; readResult = command => { after++; return read(command); }; return answer; },
+    () => quickly(() => send({ type: 'SORT', playlistId: 'WL', keys: order(), sortBy: 'reverse', expectedFingerprint: fingerprints })));
+  assert.equal(result.ok, false); assert.match(result.error, /membership changed/); assert.equal(after, 1);
 });
 test('undo delete can be stopped between batches while adding and while ordering, and each says which', async () => {
   // Eleven videos are two groups of adds; the stop arrives during the first.
