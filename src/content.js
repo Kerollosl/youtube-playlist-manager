@@ -1015,8 +1015,10 @@
     return { row, after, placement: target ? { position: 'before', beforeId: target.setVideoId } : { position: 'bottom' } };
   }
   function closePanel() {
-    const dismiss = panelDismiss; panelDismiss = null;
+    const dismiss = panelDismiss, focused = panel.contains(root.activeElement); panelDismiss = null;
     panel.hidden = true; panel.replaceChildren(); host.removeAttribute('data-panel-open');
+    // The focused control is gone. Without this the keyboard would fall back to YouTube's page.
+    if (focused) /** @type {HTMLElement} */ (root.querySelector('[data-action="menu"]')).focus();
     if (dismiss) dismissing = Promise.resolve().then(dismiss).catch(report);
   }
   function compact(title) {
@@ -1136,6 +1138,7 @@
     body.append(button('Download timings', () => download('youtube-operation-timings.json', JSON.stringify(entries || [], null, 2))));
     footer(body);
   }
+  let refusedTitle = '';
   /** @param {any} kind @param {any} [savedQueue] */
   async function transferDialog(kind, savedQueue = null) {
     const selection = savedQueue ? [...savedQueue.items] : [...selected.values()]; if (!selection.length) return;
@@ -1157,7 +1160,7 @@
       const targetId = targetPlaylist(value); if (!targetId || targetId === sourceId) throw new Error('Choose a different destination playlist.');
       return saveTo({ targetId });
     };
-    const create = button('New playlist…', () => { token.hidden = true; form.hidden = false; name.value ||= search.value.trim(); name.focus(); }, 'text new-choice');
+    const create = button('New playlist…', () => { token.hidden = true; form.hidden = false; name.value ||= search.value.trim() || refusedTitle; name.focus(); }, 'text new-choice');
     search.after(create);
     // A new playlist only needs a name. Nothing is sent before Create, and Create works once.
     const form = element('form', '', 'new-playlist'), label = element('label', 'Name of the new playlist'), name = element('input'), problem = element('p', '', 'error');
@@ -1177,7 +1180,9 @@
       if (text) { complain(text); name.focus(); return; }
       if (navigationScope() !== capturedScope) { closePanel(); return; }
       submitted = true;
-      saveTo({ newTitle: title }).catch(report);
+      // A refused save closes this form; the name is offered again when it is opened next.
+      refusedTitle = title;
+      saveTo({ newTitle: title }).then(() => { refusedTitle = ''; }).catch(report);
     });
     const details = element('details'), input = element('input'); input.placeholder = 'Playlist URL'; input.setAttribute('aria-label', 'Playlist URL'); details.append(element('summary', 'Use a playlist link'), input, button('Save', () => save(input.value.trim()))); token.append(details); search.focus();
     try {
@@ -1327,6 +1332,11 @@
     Promise.resolve().then(() => operation('REORDER', { ...drag.args, ...target.placement })).catch(report);
   }, true);
   document.addEventListener('dragend', () => { if (groupDrag) clearDrag(); }, true);
+  // From outside this toolbar YouTube cannot tell that a key was typed into a field here, and would
+  // take it for a shortcut. Escape and Tab go on: the listener below handles them.
+  for (const type of ['keydown', 'keypress', 'keyup']) root.addEventListener(type, event => {
+    if (event.target instanceof Element && event.target.matches('input:not([type=checkbox]),textarea,select') && !['Escape', 'Tab'].includes(/** @type {KeyboardEvent} */ (event).key)) event.stopPropagation();
+  });
   document.addEventListener('keydown', event => {
     if (groupDrag && event.key === 'Escape') { clearDrag(); return; }
     if (!panel.hidden && event.key === 'Escape') { event.preventDefault(); closePanel(); /** @type {HTMLElement} */ (root.querySelector('[data-action="menu"]')).focus(); return; }
