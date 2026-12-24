@@ -53,7 +53,7 @@ async function popup({ sources = [{ id: 'PLabcdefghij1', label: 'Lectures' }], e
   };
   vm.runInNewContext(script, sandbox);
   await flush();
-  return { nodes, document, sent, windowEvents, documentEvents, posts, parent, storageChanged };
+  return { nodes, document, sent, windowEvents, documentEvents, posts, parent, storageChanged, data };
 }
 
 test('saved playlists show direct sync with configuration collapsed; first run opens configuration', async () => {
@@ -107,4 +107,18 @@ test('embedded panel hides multiselect, follows trusted theme changes, and forwa
   h.documentEvents.keydown({ key: 'Escape', preventDefault() {} });
   assert.equal(h.posts[0][0].type, 'WL_CLOSE_PANEL');
   assert.equal(h.posts[0][1], 'https://www.youtube.com');
+});
+
+test('choosing the sync date by hand applies it to every playlist, including one that had fallen behind', async () => {
+  const view = await popup();
+  view.data[helpers.KEYS.behind] = { PLabcdefghij1: 5 };
+  view.nodes.get('since').value = '2026-03-01T12:00';
+  await view.nodes.get('since-save').events.click();
+  assert.equal(view.data[helpers.KEYS.lastSync], new Date('2026-03-01T12:00').getTime());
+  assert.equal(JSON.stringify(view.data[helpers.KEYS.behind]), '{}');
+  view.data[helpers.KEYS.behind] = { PLabcdefghij1: 5 };
+  await view.nodes.get('since-clear').events.click();
+  await flush();
+  assert.equal(view.data[helpers.KEYS.lastSync], null);
+  assert.equal(JSON.stringify(view.data[helpers.KEYS.behind]), '{}');
 });

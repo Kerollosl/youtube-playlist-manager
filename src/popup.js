@@ -241,7 +241,8 @@ const toLocalInput = ms => {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 };
 async function setLastSync(ms, note) {
-  await chrome.storage.local.set({ [KEYS.lastSync]: ms });
+  // A date chosen by hand applies to every playlist, including one that had fallen behind.
+  await chrome.storage.local.set({ [KEYS.lastSync]: ms, [KEYS.behind]: {} });
   $('since').value = toLocalInput(ms);
   $('adv-note').textContent = note;
 }

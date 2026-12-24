@@ -6,7 +6,7 @@ import { webcrypto } from 'node:crypto';
 import { youtubeCommand } from '../src/youtube-api.js';
 import {
   KEYS, extractPlaylistId, normalizeSources, exportSources, parseImport, mergeSources, buildRows, setChosen,
-  parseAtomEntries, selectNewEntries, feedLooksTruncated, createSync, addVideoInPage
+  parseAtomEntries, selectNewEntries, feedLooksTruncated, createSync, addVideoInPage, readWatchLater
 } from '../src/watch-later.js';
 
 const INNERTUBE = fs.readFileSync(new URL('../src/innertube.js', import.meta.url), 'utf8');
@@ -138,7 +138,7 @@ function harness({ sources, stored = {}, feeds = {}, wl = [{ ok: true, ids: [], 
     addVideo: async (_tab, id, expectedFingerprint) => { assert.equal(expectedFingerprint, 'fp1'); added.push(id); return addResults[id] || { ok: true, status: 200 }; },
     now: () => 1_000_000, pause: async () => {}, emit: m => emitted.push(m)
   };
-  return { data, emitted, added, deps, closed: () => closed, sync: createSync(deps) };
+  return { data, emitted, added, deps, feeds, addResults, wlReads, closed: () => closed, sync: createSync(deps) };
 }
 const E = (videoId, publishedMs) => ({ videoId, publishedMs, title: videoId });
 const landing = (...ids) => added => ({ ok: true, ids: ids.length ? ids : added, fingerprint: 'fp1' });
@@ -257,14 +257,201 @@ test('simultaneous sync requests cannot both pass the asynchronous storage check
   assert.equal(h.data[KEYS.inProgress], false);
 });
 
-test('a failed feed preserves the retry window even when another playlist adds successfully', async () => {
+test('a failed feed keeps its own retry window while the other playlists move on', async () => {
   const h = harness({ sources: [{ id: PL(1) }, { id: PL(2) }], stored: { [KEYS.lastSync]: 5 },
     feeds: { [PL(1)]: new Error('HTTP 503'), [PL(2)]: [E('new', 10)] },
     wl: [{ ok: true, ids: [], fingerprint: 'fp1' }, landing()] });
   const result = await h.sync.runSync();
   assert.equal(result.added, 1);
   assert.equal(result.errors, 1);
+  // The playlist that answered is done; the one that did not still stands at 5.
+  assert.equal(h.data[KEYS.lastSync], 1_000_000);
+  assert.deepEqual(h.data[KEYS.behind], { [PL(1)]: 5 });
+  assert.match(h.data[KEYS.log].at(-1).text, /1 playlist feed\(s\) could not be read/);
+  assert.equal(h.data[KEYS.log].at(-1).level, 'warn');
+  // It comes back with one upload from before its own clock and one from the gap
+  // that the shared clock has already passed. Only the gap is added, and nothing twice.
+  h.feeds[PL(1)] = [E('before', 3), E('gap', 7)];
+  const recovered = await h.sync.runSync();
+  assert.deepEqual([recovered.added, recovered.errors], [1, 0]);
+  assert.deepEqual(h.added, ['new', 'gap']);
+  assert.deepEqual(h.data[KEYS.behind], {});
+});
+
+test('a feed that never answers again does not freeze the clock, and keeps its place', async () => {
+  let clock = 1000;
+  const h = harness({ sources: [{ id: PL(1) }, { id: PL(2) }], stored: { [KEYS.lastSync]: 5 }, feeds: { [PL(1)]: new Error('HTTP 404'), [PL(2)]: [] },
+    wl: [{ ok: true, ids: [], fingerprint: 'fp1' }, landing()] });
+  h.deps.now = () => (clock += 1000);
+  const clocks = [];
+  for (let run = 0; run < 3; run++) { assert.equal((await h.sync.runSync()).errors, 1); clocks.push(h.data[KEYS.lastSync]); }
+  assert.ok(clocks[0] > 5 && clocks[1] > clocks[0] && clocks[2] > clocks[1], `clock moved on every sync: ${clocks}`);
+  assert.deepEqual(h.data[KEYS.behind], { [PL(1)]: 5 });
+  // Uploads to the live playlist after each sync are still found: nothing is stuck behind the dead one.
+  h.feeds[PL(2)] = [E('old', 4), E('fresh', clocks[2] + 1)];
+  assert.equal((await h.sync.runSync()).added, 1);
+  assert.deepEqual(h.added, ['fresh']);
+});
+
+test('with no feed readable nothing moves: not the clock, not any playlist\'s place', async () => {
+  const stored = { [KEYS.lastSync]: 50, [KEYS.behind]: { [PL(1)]: 5 } };
+  const h = harness({ sources: [{ id: PL(1) }, { id: PL(2) }], stored, feeds: { [PL(1)]: new Error('offline'), [PL(2)]: new Error('offline') } });
+  const result = await h.sync.runSync();
+  assert.deepEqual([result.added, result.errors], [0, 2]);
+  assert.equal(h.data[KEYS.lastSync], 50);
+  assert.deepEqual(h.data[KEYS.behind], { [PL(1)]: 5 });
+  assert.equal(h.data[KEYS.inProgress], false);
+  assert.equal(h.closed(), 0, 'no tab is opened when there is nothing to add');
+});
+
+test('a run that keeps the clock also keeps every playlist\'s place', async () => {
+  // PL(1) was behind and answers now, but an add fails: its uploads were not all dealt with.
+  const stored = { [KEYS.lastSync]: 50, [KEYS.behind]: { [PL(1)]: 5 } };
+  const h = harness({ sources: [{ id: PL(1) }, { id: PL(2) }, { id: PL(3) }], stored,
+    feeds: { [PL(1)]: [E('gap', 7)], [PL(2)]: [E('new', 60)], [PL(3)]: new Error('HTTP 503') },
+    addResults: { gap: { ok: false, status: 500, error: 'backend' } }, wl: [{ ok: true, ids: [], fingerprint: 'fp1' }, landing()] });
+  const result = await h.sync.runSync();
+  assert.deepEqual([result.added, result.errors], [1, 2]);
+  assert.equal(h.data[KEYS.lastSync], 50);
+  assert.deepEqual(h.data[KEYS.behind], { [PL(1)]: 5 });
+  // Next time the failed add is retried and the recorded one is not repeated.
+  delete h.addResults.gap; h.feeds[PL(3)] = [];
+  h.wlReads.splice(0, Infinity, { ok: true, ids: ['new'], fingerprint: 'fp1' }, landing('new', 'gap'));
+  const retry = await h.sync.runSync();
+  assert.deepEqual([retry.added, retry.errors], [1, 0]);
+  assert.deepEqual(h.added, ['gap', 'new', 'gap']);
+  assert.equal(h.data[KEYS.lastSync], 1_000_000);
+  assert.deepEqual(h.data[KEYS.behind], {});
+});
+
+test('a playlist is never ahead of the shared clock, shared videos use the earlier place, and removed playlists are forgotten', async () => {
+  // The clock was set back by hand to 2, behind the place PL(1) had kept.
+  const back = harness({ sources: [{ id: PL(1) }], stored: { [KEYS.lastSync]: 2, [KEYS.behind]: { [PL(1)]: 5 } }, feeds: { [PL(1)]: [E('three', 3)] },
+    wl: [{ ok: true, ids: [], fingerprint: 'fp1' }, landing()] });
+  assert.equal((await back.sync.runSync()).added, 1);
+  // The same video is in a playlist that is up to date and in one that is behind.
+  const shared = harness({ sources: [{ id: PL(1) }, { id: PL(2) }], stored: { [KEYS.lastSync]: 50, [KEYS.behind]: { [PL(2)]: 5, [PL(9)]: 1 } },
+    feeds: { [PL(1)]: [E('both', 7), E('early', 8)], [PL(2)]: [E('both', 7)] }, wl: [{ ok: true, ids: [], fingerprint: 'fp1' }, landing()] });
+  assert.equal((await shared.sync.runSync()).added, 1);
+  assert.deepEqual(shared.added, ['both']);
+  // PL(9) is no longer a source: its place goes when the clock moves.
+  assert.deepEqual(shared.data[KEYS.behind], {});
+});
+
+// --- Reading all of Watch Later (the real page-side reader against synthetic InnerTube pages) ---
+const VID = n => `v${String(n).padStart(10, '0')}`;
+const wlRow = id => ({ playlistVideoRenderer: { setVideoId: `set-${id}`, videoId: id, title: { runs: [{ text: id }] }, lengthSeconds: '90', isPlayable: true } });
+const wlFirst = rows => ({ contents: { twoColumnBrowseResultsRenderer: { tabs: [{ tabRenderer: { content: { playlistVideoListRenderer: {
+  playlistId: 'WL', targetId: 'WL', isEditable: true, canReorder: true, contents: rows } } } }] } } });
+const wlNext = rows => ({ onResponseReceivedActions: [{ appendContinuationItemsAction: { targetId: 'WL', continuationItems: rows } }] });
+// A Watch Later of `ids`, served 100 per page like YouTube. `fail(body)` makes a request fail.
+// The reader's waits between retries run at once; its per-attempt time limit never fires.
+function watchLaterPage(ids, fail = () => false) {
+  const requests = [];
+  const config = { INNERTUBE_CONTEXT: { client: { clientName: 'WEB', clientVersion: '2.x' }, user: { onBehalfOfUser: 'ch' } },
+    SESSION_INDEX: 0, DATASYNC_ID: 'acct', LOGGED_IN: true };
+  const sandbox = { location: { origin: 'https://www.youtube.com' }, window: { ytcfg: { get: k => config[k] } },
+    document: { cookie: 'SAPISID=secret' }, crypto: webcrypto, TextEncoder, URL, AbortController,
+    setTimeout: (fn, ms) => ms < 20000 ? setTimeout(fn, 0) : 0, clearTimeout,
+    fetch: async (url, options) => {
+      const body = JSON.parse(options.body);
+      requests.push(body.continuation ?? body.browseId);
+      if (fail(body)) throw new Error('network');
+      const page = body.continuation ? Number(body.continuation.slice(4)) : 0;
+      const rows = ids.slice(page * 100, page * 100 + 100).map(wlRow);
+      if (ids.length > (page + 1) * 100) rows.push(token(`page${page + 1}`));
+      return { ok: true, status: 200, json: async () => page ? wlNext(rows) : wlFirst(rows) };
+    } };
+  vm.createContext(sandbox);
+  vm.runInContext(INNERTUBE, sandbox);
+  const command = vm.runInContext(`(${youtubeCommand.toString()})`, sandbox);
+  return { config, requests, read: () => readWatchLater(command) };
+}
+const many = count => Array.from({ length: count }, (_, n) => VID(n));
+
+test('Watch Later is read to its last page, not just the first hundred', async () => {
+  const page = watchLaterPage(many(250));
+  const read = await page.read();
+  assert.equal(read.ok, true);
+  assert.deepEqual(read.ids, many(250));
+  assert.match(read.fingerprint, /^[a-f0-9]{64}$/);
+  assert.deepEqual(page.requests, ['VLWL', 'page1', 'page2']);
+  const short = await watchLaterPage(many(3)).read();
+  assert.deepEqual([short.ok, short.ids.length], [true, 3]);
+});
+
+test('a Watch Later read that cannot reach the end is no answer, never a partial list', async () => {
+  const page = watchLaterPage(many(250), body => body.continuation === 'page2');
+  const read = await page.read();
+  assert.equal(read.ok, false);
+  assert.deepEqual(read.ids, []);
+  assert.match(read.error, /could not be read to the end/);
+  // The failing page was retried in place before giving up.
+  assert.deepEqual(page.requests, ['VLWL', 'page1', 'page2', 'page2', 'page2']);
+  const signedOut = watchLaterPage(many(3)); signedOut.config.LOGGED_IN = false;
+  const refused = await signedOut.read();
+  assert.deepEqual([refused.ok, refused.ids], [false, []]);
+  assert.match(refused.error, /Sign in/);
+  assert.deepEqual(signedOut.requests, []);
+  assert.deepEqual(await readWatchLater(async () => undefined), { ok: false, ids: [], error: 'No result from page.' });
+  assert.deepEqual(await readWatchLater(async () => ({ ok: false, error: 'nope' })), { ok: false, ids: [], error: 'nope' });
+  assert.deepEqual(await readWatchLater(async command => { assert.deepEqual(command, { type: 'read', playlistId: 'WL' }); return { ok: true, complete: true, fingerprint: 'fp', items: [{ videoId: 'a' }, { videoId: null }, { videoId: 'a' }] }; }),
+    { ok: true, ids: ['a'], fingerprint: 'fp' });
+});
+
+// A sync whose Watch Later reads and additions go through the reader above, against one shared list.
+const NEW = 'newvideo001'; // the reader only accepts real 11-character video IDs
+function liveHarness({ watchLater, feed, fail = () => false, stored = {} }) {
+  const page = watchLaterPage(watchLater, body => fail(body, page));
+  const h = harness({ sources: [{ id: PL(1) }], stored: { [KEYS.lastSync]: 5, ...stored }, feeds: { [PL(1)]: feed } });
+  h.deps.readWatchLater = () => page.read();
+  h.deps.addVideo = async (_tab, id) => { h.added.push(id); watchLater.push(id); return { ok: true, status: 200 }; };
+  return { ...h, page, sync: createSync(h.deps) };
+}
+
+test('a video added behind a long Watch Later is verified, recorded once and never added again', async () => {
+  const watchLater = many(150);
+  const h = liveHarness({ watchLater, feed: [E(NEW, 10), E(VID(120), 11)] });
+  const first = await h.sync.runSync();
+  // VID(120) already sits on the second page: it is recognised, not added a second time.
+  assert.deepEqual([first.added, first.errors], [1, 0]);
+  assert.deepEqual(h.added, [NEW]);
+  assert.ok(h.data[KEYS.log].some(entry => /Verified all 1 in Watch Later/.test(entry.text)));
+  assert.deepEqual(h.data[KEYS.added], [VID(120), NEW]);
+  assert.equal(h.data[KEYS.lastSync], 1_000_000);
+  // The user watches it and removes it. The next sync leaves Watch Later alone.
+  watchLater.splice(watchLater.indexOf(NEW), 1);
+  h.data[KEYS.lastSync] = 5;
+  const second = await h.sync.runSync();
+  assert.deepEqual([second.added, second.errors], [0, 0]);
+  assert.deepEqual(h.added, [NEW]);
+});
+
+test('a later Watch Later page failing before the additions stops the sync with nothing added and the clock kept', async () => {
+  const h = liveHarness({ watchLater: many(250), feed: [E(NEW, 10), E(VID(240), 11)], fail: body => body.continuation === 'page2' });
+  const result = await h.sync.runSync();
+  assert.equal(result.aborted, true);
+  assert.deepEqual(h.added, []);
   assert.equal(h.data[KEYS.lastSync], 5);
+  assert.equal(h.data[KEYS.added], undefined);
+  assert.ok(h.data[KEYS.log].some(entry => entry.level === 'error' && /Could not verify Watch Later/.test(entry.text) && /read to the end/.test(entry.text)));
+});
+
+test('a later Watch Later page failing after the additions keeps the clock and the record, so nothing is replayed', async () => {
+  let reads = 0;
+  // The first read succeeds; from the second read on, page 2 fails.
+  const h = liveHarness({ watchLater: many(250), feed: [E(NEW, 10)], fail: body => { if (body.browseId) reads++; return reads >= 2 && body.continuation === 'page2'; } });
+  const result = await h.sync.runSync();
+  assert.deepEqual([result.added, result.errors, result.aborted], [0, 1, false]);
+  assert.deepEqual(h.added, [NEW]);
+  assert.equal(h.data[KEYS.lastSync], 5, 'the clock does not pass a video that could not be verified');
+  assert.deepEqual(h.data[KEYS.added], [NEW], 'the addition stays on record');
+  assert.ok(h.data[KEYS.log].some(entry => /Could not verify the additions/.test(entry.text)));
+  // The user removes the video; a later sync, with reads working again, does not put it back.
+  h.page.requests.length = 0; reads = -10;
+  const again = await h.sync.runSync();
+  assert.deepEqual([again.added, again.errors], [0, 0]);
+  assert.deepEqual(h.added, [NEW]);
 });
 
 test('log is capped at 50 entries', async () => {

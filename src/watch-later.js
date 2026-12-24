@@ -5,8 +5,8 @@
 // signs the request. Sync is manual; nothing here schedules itself.
 //
 // Pure helpers (feed parsing, source list handling, sync decisions) are exported
-// for unit tests. addVideoInPage and readWatchLaterInPage are serialized into the
-// page: they must not close over anything in this file.
+// for unit tests. addVideoInPage is serialized into the page: it must not close
+// over anything in this file.
 
 export const SOURCES_KEY = 'watchLaterSources';
 export const KEYS = {
@@ -17,7 +17,9 @@ export const KEYS = {
   log: 'wlSyncLog',
   inProgress: 'wlSyncInProgress',
   lastAddedAt: 'wlLastAddedAt',
-  library: 'wlLibraryCache'
+  library: 'wlLibraryCache',
+  // { playlistId: timestamp } for playlists whose feed could not be read: where each one still stands.
+  behind: 'wlFeedRetryFrom'
 };
 export const MAX_LOG_ENTRIES = 50;
 export const MAX_ADDED_IDS = 1000;
@@ -208,41 +210,27 @@ export function addVideoInPage(videoId, expectedFingerprint) {
 }
 
 // Reads the real Watch Later contents plus the signed-in account fingerprint, so
-// the report is checked against YouTube's own state. Only IDs leave the page.
-export function readWatchLaterInPage() {
-  return (async () => {
-    const IT = globalThis.YTInnertube;
-    if (!IT) return { ok: false, ids: [], error: 'Helper script did not load.' };
-    function collectVideoIds(node, out, depth) {
-      if (!node || typeof node !== 'object' || depth > 40) return;
-      if (Array.isArray(node)) { for (const item of node) collectVideoIds(item, out, depth + 1); return; }
-      if (typeof node.videoId === 'string') out.add(node.videoId);
-      for (const key of Object.keys(node)) collectVideoIds(node[key], out, depth + 1);
-    }
-    try {
-      const get = name => window.ytcfg?.get?.(name);
-      const sapisid = IT.getSapisid(document.cookie);
-      if (!sapisid || get('LOGGED_IN') === false) return { ok: false, ids: [], error: 'Not signed in to YouTube.' };
-      const context = IT.requireContext(get);
-      const { accountIndex, delegated } = IT.accountIdentity(get);
-      const fingerprint = await IT.accountFingerprint(get);
-      const authorization = await IT.sapisidHashHeader(sapisid);
-      const response = await IT.fetchWithBackoff(IT.endpointUrl(get, 'browse'), {
-        method: 'POST',
-        credentials: 'include',
-        headers: IT.buildHeaders({ get, context, authorization, accountIndex, delegated }),
-        body: JSON.stringify({ context, browseId: 'VLWL' })
-      });
-      if (!response.ok) return { ok: false, ids: [], fingerprint, error: `HTTP ${response.status}` };
-      const data = await response.json();
-      if (data?.error) return { ok: false, ids: [], fingerprint, error: data.error.message || 'API error' };
-      const ids = new Set();
-      collectVideoIds(data, ids, 0);
-      return { ok: true, ids: Array.from(ids), fingerprint };
-    } catch (/** @type {any} */ err) {
-      return { ok: false, ids: [], error: err.message };
-    }
-  })();
+// the report is checked against YouTube's own state. `run(command)` executes
+// youtubeCommand in a youtube.com tab: the same reader the playlist tools use,
+// which follows every continuation page and retries a failed page in place.
+// YouTube sends about 100 videos per page. A first-page read made everything past
+// it look absent: those videos were added again, failed verification, were
+// un-recorded and came back on the next sync, even after the user removed them.
+// A read that is not complete is no answer at all; sync must not act on a guess.
+export async function readWatchLater(run) {
+  let result;
+  try { result = await run({ type: 'read', playlistId: 'WL' }); } catch (/** @type {any} */ err) {
+    return { ok: false, ids: [], error: err?.message || 'Watch Later could not be read.' };
+  }
+  if (!result) return { ok: false, ids: [], error: 'No result from page.' };
+  if (!result.ok) return { ok: false, ids: [], error: result.error || 'Watch Later could not be read.' };
+  if (!result.complete) {
+    const detail = result.warnings?.[0];
+    return { ok: false, ids: [], fingerprint: result.fingerprint, error: `Watch Later could not be read to the end${detail ? `: ${detail}` : '.'}` };
+  }
+  const ids = new Set();
+  for (const item of Array.isArray(result.items) ? result.items : []) if (typeof item?.videoId === 'string') ids.add(item.videoId);
+  return { ok: true, ids: Array.from(ids), fingerprint: result.fingerprint };
 }
 
 // --- Sync orchestration ------------------------------------------------------
@@ -296,10 +284,13 @@ export function createSync(deps) {
     return entry;
   }
 
-  async function setState(inProgress, lastSyncTimestamp) {
+  // `behind` travels with the clock in one write: a clock that moved without it would
+  // leave a playlist's unread uploads outside every window.
+  async function setState(inProgress, lastSyncTimestamp, behind) {
     await flushLog();
     const update = { [KEYS.inProgress]: inProgress };
     if (lastSyncTimestamp !== undefined) update[KEYS.lastSync] = lastSyncTimestamp;
+    if (behind !== undefined) update[KEYS.behind] = behind;
     await storage.set(update);
     emit({ type: 'WL_STATE', inProgress, lastSyncTimestamp });
   }
@@ -336,10 +327,15 @@ export function createSync(deps) {
   }
 
   async function syncOnce(startedAt) {
-    const stored = await storage.get([KEYS.sources, KEYS.lastSync, KEYS.added]);
+    const stored = await storage.get([KEYS.sources, KEYS.lastSync, KEYS.added, KEYS.behind]);
     const sources = normalizeSources(stored[KEYS.sources]);
     const lastSync = stored[KEYS.lastSync] ?? 0;
     const addedIds = new Set(stored[KEYS.added] || []);
+    // One clock for everything froze it for good as soon as one playlist was deleted or made
+    // private: its feed fails on every sync. A playlist whose feed fails now keeps its own
+    // place instead, and the others move on. It is never ahead of the shared clock.
+    const behind = stored[KEYS.behind] && typeof stored[KEYS.behind] === 'object' ? stored[KEYS.behind] : {};
+    const since = source => Number.isFinite(behind[source.id]) ? Math.min(behind[source.id], lastSync) : lastSync;
 
     if (!sources.length) {
       await appendLog('No playlists selected. Tick some playlists first.');
@@ -348,7 +344,7 @@ export function createSync(deps) {
     }
 
     // Phase 1: fetch + parse every selected playlist's feed.
-    const candidates = new Map();
+    const candidates = new Map(), unread = {};
     let skipped = 0, feedErrors = 0;
     // Feeds are fetched FEED_CONCURRENCY at a time; results are logged in source order.
     await appendLog(`Checking ${sources.length} playlist feed(s)...`);
@@ -358,30 +354,44 @@ export function createSync(deps) {
       const label = source.label || source.id;
       try {
         if (results[s].status === 'rejected') throw results[s].reason;
-        const entries = results[s].value;
-        const fresh = selectNewEntries(entries, lastSync, addedIds);
+        const entries = results[s].value, from = since(source);
+        const fresh = selectNewEntries(entries, from, addedIds);
         skipped += entries.length - fresh.length;
         await appendLog(`Found ${fresh.length} new video(s) in "${label}" (of ${entries.length} in feed).`);
-        if (feedLooksTruncated(entries, fresh, lastSync)) await appendLog(`Every video in "${label}" is new, so older uploads may have been missed (feeds only list about 15).`, 'warn');
+        if (feedLooksTruncated(entries, fresh, from)) await appendLog(`Every video in "${label}" is new, so older uploads may have been missed (feeds only list about 15).`, 'warn');
         // Defer filtering the durable added record until the current account is known.
-        for (const entry of entries) if (!candidates.has(entry.videoId)) candidates.set(entry.videoId, entry);
+        // A video in two playlists is judged by the one that is further behind.
+        for (const entry of entries) {
+          const known = candidates.get(entry.videoId);
+          if (known) known.since = Math.min(known.since, from);
+          else candidates.set(entry.videoId, { ...entry, since: from });
+        }
       } catch (/** @type {any} */ err) {
         feedErrors++;
+        unread[source.id] = since(source);
         await appendLog(`Failed to fetch/parse playlist "${label}": ${err.message}`, 'error');
       }
     }
+    // With no feed read at all (offline, say) nothing was processed, so nothing moves.
+    const nothingRead = feedErrors === sources.length;
+    const feedNote = feedErrors ? ` ${feedErrors} playlist feed(s) could not be read; their uploads since the last successful check are picked up once they can.` : '';
 
     let newVideos = Array.from(candidates.values()).sort((a, b) => a.publishedMs - b.publishedMs);
     await appendLog(`${newVideos.length} video(s) to check across all playlists.`);
 
     if (!newVideos.length) {
-      await appendLog(feedErrors ? `Sync incomplete: ${feedErrors} playlist feed(s) failed. Try again later.` : `Sync complete: 0 added, ${skipped} skipped (already synced).`, feedErrors ? 'error' : 'info');
-      await setState(false, feedErrors ? undefined : startedAt);
+      if (nothingRead) {
+        await appendLog(`Sync incomplete: ${feedErrors} playlist feed(s) failed. Try again later.`, 'error');
+        await setState(false);
+      } else {
+        await appendLog(`Sync complete: 0 added, ${skipped} skipped (already synced).${feedNote}`, feedErrors ? 'warn' : 'info');
+        await setState(false, startedAt, unread);
+      }
       return { started: true, added: 0, errors: feedErrors };
     }
 
     // Phase 2: adds run inside a YouTube tab; acquire one only when there is work.
-    let added = 0, errors = feedErrors, aborted = false, verified = /** @type {{ landed: number, attempted: number } | null} */ (null), verificationFailed = false;
+    let added = 0, errors = 0, aborted = false, verified = /** @type {{ landed: number, attempted: number } | null} */ (null), verificationFailed = false;
     const attempted = [];
     const { tabId, created } = await deps.ensureTab();
     try {
@@ -405,7 +415,7 @@ export function createSync(deps) {
         await storage.set({ [KEYS.fingerprint]: before.fingerprint });
       }
       if (!aborted) {
-        newVideos = selectNewEntries(newVideos, accountChanged ? 0 : lastSync, addedIds);
+        newVideos = newVideos.filter(video => video.publishedMs > (accountChanged ? 0 : video.since) && !addedIds.has(video.videoId));
         const present = new Set(before.ids);
         const alreadyThere = newVideos.filter(video => present.has(video.videoId));
         if (alreadyThere.length) {
@@ -471,22 +481,24 @@ export function createSync(deps) {
     const confirmedAdded = verified ? verified.landed : verificationFailed ? 0 : added;
     if (confirmedAdded > 0) await storage.set({ [KEYS.lastAddedAt]: deps.now() });
 
+    // Any branch that keeps the clock also keeps every playlist's own place untouched.
     if (aborted) {
       // Do not advance the clock: videos never attempted must stay inside the window.
-      await appendLog(`Sync stopped early: ${added} added, ${errors} error(s). Last sync time left unchanged so the remaining videos are retried next time.`);
+      await appendLog(`Sync stopped early: ${added} added, ${errors + feedErrors} error(s). Last sync time left unchanged so the remaining videos are retried next time.`);
       await setState(false);
     } else if (errors > 0 || (verified && verified.landed < verified.attempted)) {
       const shortfall = verified ? verified.attempted - verified.landed : 0;
       const detail = shortfall ? `${added} added but ${shortfall} not found in Watch Later` : `${added} added, ${skipped} skipped`;
-      await appendLog(`Sync finished with ${errors} error(s): ${detail}. Last sync time left unchanged so the affected videos are retried next time.`);
+      await appendLog(`Sync finished with ${errors + feedErrors} error(s): ${detail}. Last sync time left unchanged so the affected videos are retried next time.`);
       await setState(false);
     } else {
+      // Everything that was read was dealt with. Playlists that were not read stay where they were.
       const suffix = verified ? ` (${verified.landed} verified in Watch Later)` : '';
-      await appendLog(`Sync complete: ${added} added, ${skipped} skipped (already synced)${suffix}.`);
-      await setState(false, startedAt);
+      await appendLog(`Sync complete: ${added} added, ${skipped} skipped (already synced)${suffix}.${feedNote}`, feedErrors ? 'warn' : 'info');
+      await setState(false, startedAt, unread);
     }
     const shortfall = verified ? verified.attempted - verified.landed : 0;
-    return { started: true, added: confirmedAdded, errors: errors + shortfall, aborted };
+    return { started: true, added: confirmedAdded, errors: errors + feedErrors + shortfall, aborted };
   }
 
   return { runSync, appendLog };

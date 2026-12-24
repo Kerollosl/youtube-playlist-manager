@@ -2,10 +2,11 @@
 // tab handling, and the saved-playlist picker data. Registered before the
 // content-script listener in background.js (which stays the last listener).
 import { youtubeCommand } from './youtube-api.js';
-import { KEYS, createSync, fetchPlaylistEntries, addVideoInPage, readWatchLaterInPage } from './watch-later.js';
+import { KEYS, createSync, fetchPlaylistEntries, addVideoInPage, readWatchLater } from './watch-later.js';
 
 const MIN_DELAY_MS = 500;
 const MAX_DELAY_MS = 1000;
+const TAB_LOAD_MS = 25000;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 // innertube.js is also a MAIN-world content script; inject again for tabs opened
@@ -15,17 +16,30 @@ async function injectInnertube(tabId) {
 }
 
 // Reuse an open YouTube tab; otherwise open a background tab and close it afterwards.
-async function ensureYouTubeTab() {
+// The wait for that tab is bounded. Offline, or with the tab closed by hand, "complete"
+// never arrives: the sync then sat "in progress" until the browser restarted.
+export async function ensureYouTubeTab(loadMs = TAB_LOAD_MS) {
   const [existing] = await chrome.tabs.query({ url: 'https://www.youtube.com/*', status: 'complete' });
   if (existing) { await injectInnertube(existing.id); return { tabId: existing.id, created: false }; }
   const tab = await chrome.tabs.create({ url: 'https://www.youtube.com', active: false });
-  await new Promise(/** @param {(value?: unknown) => void} resolve */ resolve => {
-    const onUpdated = (tabId, info) => {
-      if (tabId === tab.id && info.status === 'complete') { chrome.tabs.onUpdated.removeListener(onUpdated); resolve(); }
-    };
-    chrome.tabs.onUpdated.addListener(onUpdated);
-  });
-  await injectInnertube(tab.id);
+  try {
+    await new Promise(/** @param {(value?: unknown) => void} resolve */ (resolve, reject) => {
+      const settle = error => {
+        clearTimeout(timer);
+        chrome.tabs.onUpdated.removeListener(onUpdated); chrome.tabs.onRemoved.removeListener(onRemoved);
+        if (error) reject(error); else resolve();
+      };
+      const onUpdated = (tabId, info) => { if (tabId === tab.id && info.status === 'complete') settle(); };
+      const onRemoved = tabId => { if (tabId === tab.id) settle(new Error('The YouTube tab was closed before it finished loading. Try again.')); };
+      const timer = setTimeout(() => settle(new Error('YouTube did not finish loading. Check your connection and try again.')), loadMs);
+      chrome.tabs.onUpdated.addListener(onUpdated); chrome.tabs.onRemoved.addListener(onRemoved);
+    });
+    await injectInnertube(tab.id);
+  } catch (error) {
+    // The caller never learns this tab's ID, so nothing else would close it.
+    await chrome.tabs.remove(/** @type {number} */ (tab.id)).catch(() => {});
+    throw error;
+  }
   return { tabId: tab.id, created: true };
 }
 
@@ -39,7 +53,7 @@ const sync = createSync({
   fetchEntries: id => fetchPlaylistEntries(id),
   ensureTab: ensureYouTubeTab,
   closeTab: tabId => chrome.tabs.remove(tabId),
-  readWatchLater: async tabId => (await inPage(tabId, readWatchLaterInPage)) ?? { ok: false, ids: [], error: 'No result from page.' },
+  readWatchLater: tabId => readWatchLater(command => inPage(tabId, youtubeCommand, [command])),
   addVideo: async (tabId, videoId, fingerprint) => (await inPage(tabId, addVideoInPage, [videoId, fingerprint])) ?? { ok: false, status: 0, error: 'No result from page.' },
   now: () => Date.now(),
   pause: () => sleep(MIN_DELAY_MS + Math.random() * (MAX_DELAY_MS - MIN_DELAY_MS)),
