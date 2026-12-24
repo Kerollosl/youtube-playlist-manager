@@ -68,8 +68,8 @@ async function run(message) {
   if (message.type === 'PERFORMANCE') return { entries: (await chrome.storage.local.get('performanceLog')).performanceLog || [] };
   if (message.type === 'STOP') {
     if (!running || !message.jobId || running.jobId !== message.jobId) throw new Error('That operation is no longer running.');
+    // The running job reads this flag before its next batch and saves it with its own state.
     running.stopRequested = true;
-    await chrome.storage.local.set({ stopRequest: { jobId: message.jobId, requestedAt: Date.now() } });
     return { stopping: true };
   }
   if (message.type === 'SYNC_VIEW') {
