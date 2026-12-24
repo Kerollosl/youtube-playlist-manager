@@ -281,6 +281,64 @@ test('remove requires editability and the exact reviewed occurrences', async () 
   assert.equal(edits.length, 0);
 });
 
+// A delete that follows "Select duplicates" or "Select unavailable videos" says so, and the worker
+// checks that promise again on its own read before anything is journaled or sent.
+const VIDEO_B = 'bbbbbbbbbbb';
+const repeats = () => { playlists.WL.items = [{ ...item, setVideoId: 'first' }, { ...item, setVideoId: 'repeat' }, { ...item, setVideoId: 'again' }, { ...item, setVideoId: 'other', videoId: VIDEO_B }]; };
+const untouchedByRefusal = (result, pattern) => {
+  assert.equal(result.ok, false);
+  assert.match(result.error, pattern);
+  assert.deepEqual(edits, []);
+  assert.equal(data.activeJob, undefined);
+  assert.equal(data.history, undefined);
+};
+test('deleting picked duplicates is refused when it would remove a video\'s last copy', async () => {
+  reset(); repeats();
+  // The copy that was to stay was removed somewhere else after the pick.
+  playlists.WL.items = playlists.WL.items.filter(entry => entry.setVideoId !== 'first');
+  let result = await send({ type: 'REMOVE', playlistId: 'WL', keys: ['repeat', 'again'], basis: 'duplicates', expectedFingerprint: fingerprints });
+  untouchedByRefusal(result, /^Nothing deleted: a video’s other copy is gone/);
+  assert.deepEqual(playlists.WL.items.map(entry => entry.setVideoId), ['repeat', 'again', 'other']);
+  // One of the two repeats is enough to keep the video: the user took the other out of the pick.
+  result = await send({ type: 'REMOVE', playlistId: 'WL', keys: ['again'], basis: 'duplicates', expectedFingerprint: fingerprints });
+  assert.equal(result.ok, true, result.error);
+  assert.deepEqual(playlists.WL.items.map(entry => entry.setVideoId), ['repeat', 'other']);
+  // A video with a single entry is never a duplicate, whatever the page believed.
+  result = await send({ type: 'REMOVE', playlistId: 'WL', keys: ['other'], basis: 'duplicates', expectedFingerprint: fingerprints });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /^Nothing deleted/);
+  assert.deepEqual(playlists.WL.items.map(entry => entry.setVideoId), ['repeat', 'other']);
+});
+test('deleting picked duplicates goes ahead while every video keeps an unselected copy', async () => {
+  reset(); repeats();
+  const result = await send({ type: 'REMOVE', playlistId: 'WL', keys: ['repeat', 'again'], basis: 'duplicates', expectedFingerprint: fingerprints });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.job.phase, 'completed');
+  assert.deepEqual(playlists.WL.items.map(entry => entry.setVideoId), ['first', 'other']);
+  assert.equal(mutationRequests.length, 1);
+});
+test('deleting picked unavailable videos is refused when one is available again', async () => {
+  reset();
+  playlists.WL.items = [{ ...item, setVideoId: 'gone', playable: false }, { ...item, setVideoId: 'back', videoId: VIDEO_B, playable: true }, { ...item, setVideoId: 'plain', videoId: 'ccccccccccc' }];
+  let result = await send({ type: 'REMOVE', playlistId: 'WL', keys: ['gone', 'back'], basis: 'unavailable', expectedFingerprint: fingerprints });
+  untouchedByRefusal(result, /^Nothing deleted: a selected video is available again/);
+  // Without a positive "unplayable" from the read, the entry does not count as unavailable.
+  result = await send({ type: 'REMOVE', playlistId: 'WL', keys: ['plain'], basis: 'unavailable', expectedFingerprint: fingerprints });
+  untouchedByRefusal(result, /^Nothing deleted/);
+  result = await send({ type: 'REMOVE', playlistId: 'WL', keys: ['gone'], basis: 'unavailable', expectedFingerprint: fingerprints });
+  assert.equal(result.ok, true, result.error);
+  assert.deepEqual(playlists.WL.items.map(entry => entry.setVideoId), ['back', 'plain']);
+});
+test('an unknown pick basis, or one on anything but a delete, is refused before any request', async () => {
+  reset(); repeats();
+  untouchedByRefusal(await send({ type: 'REMOVE', playlistId: 'WL', keys: ['repeat'], basis: 'everything', expectedFingerprint: fingerprints }), /Unsupported command/);
+  untouchedByRefusal(await send({ type: 'REMOVE', playlistId: 'WL', keys: ['repeat'], basis: null, expectedFingerprint: fingerprints }), /Unsupported command/);
+  untouchedByRefusal(await send({ type: 'SORT', playlistId: 'WL', keys: ['first', 'repeat'], sortBy: 'title', basis: 'duplicates', expectedFingerprint: fingerprints }), /Unsupported command/);
+  // An ordinary delete, with no basis, is the user's own choice and may remove every copy.
+  const result = await send({ type: 'REMOVE', playlistId: 'WL', keys: ['first', 'repeat', 'again'], expectedFingerprint: fingerprints });
+  assert.equal(result.ok, true, result.error);
+  assert.deepEqual(playlists.WL.items.map(entry => entry.setVideoId), ['other']);
+});
 test('fifty removals use one mutation request and one verification read', async () => {
   reset();
   playlists.WL.items = Array.from({ length: 50 }, (_, index) => ({

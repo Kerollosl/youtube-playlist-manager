@@ -4,7 +4,7 @@ import { youtubeCommand } from './youtube-api.js';
 import { youtubeRefresh } from './youtube-view.js';
 import { saveJob, archiveJob, hydrateJobs, clearHistory, undoable, STORAGE_FULL } from './job-store.js';
 import { measure, newTimings } from './timings.js';
-import { assertAccount, exactItems, copyItems, addedCounts, removeItems, assertCopied, counts, reorderPlan, sortPlan, orderPlan, reorderItems } from './operations.js';
+import { assertAccount, exactItems, copyItems, addedCounts, removeItems, assertCopied, counts, reorderPlan, sortPlan, orderPlan, reorderItems, assertPickBasis } from './operations.js';
 
 let busy = false;
 /** @type {{ jobId: string | null, stopRequested: boolean } | null} */
@@ -268,6 +268,8 @@ async function run(message) {
       if (pasted && items.some((item, i) => item.videoId !== queue.items[i].videoId)) throw new Error('Saved source videos changed.');
       if (['move', 'remove', 'sort', 'reorder'].includes(kind) && !source.editable) throw new Error('The source playlist is not editable.');
       if (['sort', 'reorder'].includes(kind) && !source.canReorder) throw new Error('YouTube does not allow this playlist to be reordered.');
+      // Still before any journal entry or request: nothing has been touched if this refuses.
+      if (message.basis !== undefined) { if (kind !== 'remove') throw new Error('Unsupported command.'); assertPickBasis(message.basis, items, source); }
     }
     let placement;
     if (kind === 'reorder') {

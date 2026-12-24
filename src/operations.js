@@ -219,6 +219,18 @@ export async function copyItems(job, io) {
   }
 }
 
+// A delete that comes from "Select duplicates" or "Select unavailable videos" carries what that
+// pick stood for. The pick was made from an earlier read; the promise is checked again on the read
+// made just before the first request. `items` are the selected entries as that fresh read has them.
+export function assertPickBasis(basis, items, source) {
+  if (basis === 'duplicates') {
+    const chosen = new Set(items.map(item => item.setVideoId));
+    const kept = new Set(source.items.filter(entry => !chosen.has(entry.setVideoId)).map(entry => entry.videoId));
+    if (items.some(item => !kept.has(item.videoId))) throw new Error('Nothing deleted: a video’s other copy is gone, so this would remove its last one. Refresh and select again.');
+  } else if (basis === 'unavailable') {
+    if (items.some(item => item.playable !== false)) throw new Error('Nothing deleted: a selected video is available again. Refresh and select again.');
+  } else throw new Error('Unsupported command.');
+}
 export async function removeItems(job, io, verifiedDestination, verifiedSource = job.sourceBefore) {
   assertAccount(verifiedSource, job.fingerprint);
   if (verifiedSource.playlistId !== job.sourceId) throw new Error('The source playlist changed.');

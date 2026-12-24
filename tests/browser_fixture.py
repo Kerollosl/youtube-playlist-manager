@@ -488,6 +488,164 @@ class BrowserFixture(unittest.TestCase):
         page.get_by_role('menuitem', name='Invert selection', exact=False).click()
         self.assertEqual(self.checked_rows(page), [])
         expect(page.locator('.count')).to_contain_text('0 / 5 selected')
+    def selection_matches_rows(self, page):
+        # What the count says is selected is exactly what the rows show as checked.
+        count = int(page.locator('.count').inner_text().split('/')[0])
+        self.assertEqual(count, len(self.checked_rows(page)))
+        return self.checked_rows(page)
+    def test_invert_refuses_when_the_page_is_older_than_the_playlist(self):
+        # Quick Sort from the header reorders the playlist; the rows on the page keep the old order.
+        page = self.open_playlist_route()
+        page.locator('#yt-quick-sort').click()
+        expect(page.locator('.toast')).to_contain_text('Playlist sorted, longest first.')
+        self.assertEqual(page.evaluate('fixtureItems.map(item => item.setVideoId)'), ['five', 'four', 'three', 'two', 'one'])
+        self.assertEqual(self.row_order(page), ['one', 'two', 'three', 'four', 'five'])
+        page.locator('#yt-multiselect-toggle').click()
+        expect(page.locator('.count')).to_contain_text('0 / 5 selected')
+        expect(page.locator('.progress')).to_be_hidden()
+        rows = page.locator('ytd-playlist-video-renderer')
+        rows.nth(0).click(); rows.nth(1).click()
+        self.assertEqual(self.selection_matches_rows(page), ['one', 'two'])
+        menu = page.locator('[data-action=menu]')
+        menu.click()
+        page.get_by_role('menuitem', name='Invert selection', exact=False).click()
+        # Nothing is inverted: the two picked videos stay the only ones selected.
+        expect(page.locator('.toast')).to_contain_text('This page no longer matches the playlist. Refresh, then select again.')
+        expect(page.locator('.toast').get_by_role('button', name='Refresh', exact=True)).to_be_visible()
+        self.assertEqual(self.selection_matches_rows(page), ['one', 'two'])
+        # Nothing can be deleted or moved from rows that are not the playlist's entries.
+        menu.click()
+        for item in ('Delete from playlist', 'Cut selection', 'Move in this playlist'):
+            entry = page.get_by_role('menuitem', name=item, exact=False)
+            expect(entry).to_be_disabled()
+            self.assertIn('Refresh YouTube: this page no longer matches the playlist', entry.get_attribute('aria-label'))
+        page.keyboard.press('Escape')
+        self.assertIsNone(page.evaluate('window.fixtureRemoveRequest ?? null'))
+        # Select all and a Shift range also stay with the rows that can show them.
+        page.locator('[data-action=all]').click()
+        self.assertEqual(self.selection_matches_rows(page), ['one', 'two', 'three', 'four', 'five'])
+        page.locator('[data-action=all]').click()
+        self.assertEqual(self.selection_matches_rows(page), [])
+        rows.nth(0).click(); rows.nth(3).click(modifiers=['Shift'])
+        self.assertEqual(self.selection_matches_rows(page), ['one', 'two', 'three', 'four'])
+        menu.click()
+        expect(page.get_by_role('menuitem', name='Delete from playlist', exact=False)).to_be_disabled()
+    def test_whole_playlist_picks_refuse_when_the_playlist_changed_elsewhere(self):
+        # The page was drawn, then the playlist changed somewhere else: reversed, one video now
+        # unavailable and one a repeat. The read knows; the rows do not.
+        page = self.open_page()
+        page.locator('[data-action=close]').click()
+        page.evaluate('fixtureItems.reverse(); fixtureItems[0].playable = false; fixtureItems[4].videoId = fixtureItems[3].videoId')
+        page.locator('#yt-multiselect-toggle').click()
+        expect(page.locator('.count')).to_contain_text('0 / 5 selected')
+        expect(page.locator('.progress')).to_be_hidden()
+        menu = page.locator('[data-action=menu]')
+        for pick in ('Select 1 duplicate', 'Select 1 unavailable video'):
+            with self.subTest(pick=pick):
+                menu.click()
+                page.get_by_role('menuitem', name=pick, exact=False).click()
+                expect(page.locator('.toast')).to_contain_text('This page no longer matches the playlist. Refresh, then select again.')
+                self.assertEqual(self.selection_matches_rows(page), [])
+                page.locator('.toast').get_by_role('button', name='Dismiss notice').click()
+        # After a refresh the page and the read agree, and the same picks work.
+        page.evaluate('document.querySelector("#rerender").click()')
+        page.locator('[data-action=close]').click(); page.locator('#yt-multiselect-toggle').click()
+        expect(page.locator('.progress')).to_be_hidden()
+        menu.click()
+        page.get_by_role('menuitem', name='Select 1 duplicate', exact=False).click()
+        self.assertEqual(self.selection_matches_rows(page), ['one'])
+    def test_playlist_without_entry_ids_selects_only_what_its_rows_show(self):
+        # Someone else's playlist: the read is complete but names no entries, so rows keep their own keys.
+        page = self.browser.new_page(viewport={'width': 1280, 'height': 850})
+        self.addCleanup(page.close)
+        page.goto(f'http://127.0.0.1:{self.server.server_port}/tools/content-fixture.html')
+        page.wait_for_function('document.querySelector("#yt-multiselect-tools")?.shadowRoot.adoptedStyleSheets.length > 0')
+        page.evaluate("""() => {
+            fixtureItems[2].videoId = fixtureItems[0].videoId; document.querySelector('#rerender').click();
+            const original = chrome.runtime.sendMessage;
+            chrome.runtime.sendMessage = async message => {
+                const reply = await original(message);
+                if (message.type === 'READ') { reply.editable = reply.canReorder = false; reply.items.forEach((item, index) => { item.key = `WL:unidentified-${index}`; item.setVideoId = null; }); }
+                return reply;
+            };
+        }""")
+        page.locator('#yt-multiselect-toggle').click()
+        expect(page.locator('.count')).to_contain_text('0 / 5 selected')
+        expect(page.locator('.progress')).to_be_hidden()
+        page.locator('[data-action=all]').click()
+        self.assertEqual(self.selection_matches_rows(page), ['one', 'two', 'three', 'four', 'five'])
+        page.locator('[data-action=all]').click()
+        rows = page.locator('ytd-playlist-video-renderer')
+        rows.nth(0).click(); rows.nth(1).click()
+        menu = page.locator('[data-action=menu]')
+        menu.click()
+        # Duplicates cannot be shown on rows here, so the pick is not offered.
+        self.assertEqual(page.get_by_role('menuitem', name='duplicate', exact=False).count(), 0)
+        page.get_by_role('menuitem', name='Invert selection', exact=False).click()
+        self.assertEqual(self.selection_matches_rows(page), ['three', 'four', 'five'])
+    def test_delete_after_a_pick_carries_what_the_pick_promised(self):
+        page = self.open_page()
+        menu = page.locator('[data-action=menu]')
+        delete = lambda: (menu.click(), page.get_by_role('menuitem', name='Delete from playlist', exact=False).click())
+        # Videos one, three and five are the same video; four is unavailable.
+        self.reopen_with(page, 'fixtureItems[2].videoId = fixtureItems[4].videoId = fixtureItems[0].videoId; fixtureItems[3].playable = false')
+        menu.click()
+        page.get_by_role('menuitem', name='Select 2 duplicates', exact=False).click()
+        # Taking one repeat out of the pick keeps the promise; the panel says what is checked.
+        page.locator('ytd-playlist-video-renderer').nth(4).click()
+        expect(page.locator('.toast')).to_contain_text('The first copy of each video stays.')
+        delete()
+        expect(page.locator('.panel')).to_contain_text('Only repeats are selected. If a video’s other copy has gone by now, nothing is deleted.')
+        # Meanwhile, somewhere else, the first copy is removed: deleting the repeat would remove the video for good.
+        page.evaluate('fixtureItems.splice(0, 1); fixtureItems.splice(3, 1)')
+        page.locator('.panel').get_by_role('button', name='Delete 1', exact=True).click()
+        expect(page.locator('.toast')).to_contain_text('Nothing deleted: a video’s other copy is gone, so this would remove its last one.')
+        expect(page.locator('.toast').get_by_role('button', name='Refresh', exact=True)).to_be_visible()
+        self.assertEqual(page.evaluate('[window.fixtureRemoveRequest.basis, window.fixtureRemoveRequest.keys, fixtureItems.map(item => item.setVideoId)]'), ['duplicates', ['three'], ['two', 'three', 'four']])
+    def test_adding_to_a_pick_by_hand_ends_its_promise(self):
+        page = self.open_page()
+        menu = page.locator('[data-action=menu]')
+        self.reopen_with(page, 'fixtureItems[2].videoId = fixtureItems[4].videoId = fixtureItems[0].videoId; fixtureItems[3].playable = false')
+        menu.click()
+        page.get_by_role('menuitem', name='Select 2 duplicates', exact=False).click()
+        expect(page.locator('.toast')).to_contain_text('The first copy of each video stays.')
+        # The user also picks the first copy: every copy is now selected on purpose.
+        page.locator('ytd-playlist-video-renderer').nth(0).click()
+        expect(page.locator('.toast')).to_be_hidden()
+        menu.click()
+        page.get_by_role('menuitem', name='Delete from playlist', exact=False).click()
+        panel = page.locator('.panel')
+        expect(panel).to_contain_text('Permanently remove from')
+        self.assertNotIn('nothing is deleted', panel.inner_text())
+        panel.get_by_role('button', name='Delete 3', exact=True).click()
+        expect(page.locator('ytd-playlist-video-renderer')).to_have_count(2)
+        self.assertEqual(page.evaluate('[window.fixtureRemoveRequest.basis ?? null, fixtureItems.map(item => item.setVideoId)]'), [None, ['two', 'four']])
+        # Taking it back out does not bring the promise back: nothing more is claimed than is checked.
+        self.reopen_with(page, 'fixtureItems.push({ setVideoId: "six", videoId: fixtureItems[0].videoId, title: "Again", channel: "Build Notes", index: 2, durationSeconds: 90 }, { setVideoId: "seven", videoId: fixtureItems[0].videoId, title: "And again", channel: "Build Notes", index: 3, durationSeconds: 90 }, { setVideoId: "eight", videoId: "45678901234", title: "Other", channel: "Build Notes", index: 4, durationSeconds: 90 })')
+        menu.click()
+        page.get_by_role('menuitem', name='Select 2 duplicates', exact=False).click()
+        rows = page.locator('ytd-playlist-video-renderer')
+        rows.nth(4).click(); rows.nth(4).click()
+        menu.click()
+        page.get_by_role('menuitem', name='Delete from playlist', exact=False).click()
+        self.assertNotIn('nothing is deleted', panel.inner_text())
+        panel.get_by_role('button', name='Delete 2', exact=True).click()
+        expect(rows).to_have_count(3)
+        self.assertIsNone(page.evaluate('window.fixtureRemoveRequest.basis ?? null'))
+    def test_unavailable_pick_is_checked_again_before_deleting(self):
+        page = self.open_page()
+        menu = page.locator('[data-action=menu]')
+        self.reopen_with(page, 'fixtureItems[3].playable = false')
+        menu.click()
+        page.get_by_role('menuitem', name='Select 1 unavailable video', exact=False).click()
+        menu.click()
+        page.get_by_role('menuitem', name='Delete from playlist', exact=False).click()
+        expect(page.locator('.panel')).to_contain_text('If any of these is available again by now, nothing is deleted.')
+        # The video comes back (a private video made public again) before the delete is confirmed.
+        page.evaluate('fixtureItems[3].playable = true')
+        page.locator('.panel').get_by_role('button', name='Delete 1', exact=True).click()
+        expect(page.locator('.toast')).to_contain_text('Nothing deleted: a selected video is available again.')
+        self.assertEqual(page.evaluate('[window.fixtureRemoveRequest.basis, fixtureItems.length]'), ['unavailable', 5])
     def test_whole_playlist_picks_wait_for_the_complete_read(self):
         page = self.browser.new_page(viewport={'width': 1280, 'height': 850})
         self.addCleanup(page.close)

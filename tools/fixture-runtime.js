@@ -14,6 +14,8 @@ const savedOrder = JSON.parse(sessionStorage.getItem('fixture-order') || 'null')
 if (Array.isArray(savedOrder) && savedOrder.length === fixtureItems.length && new Set(savedOrder).size === fixtureItems.length && savedOrder.every(id => fixtureItems.some(item => item.setVideoId === id))) fixtureItems.sort((first, second) => savedOrder.indexOf(first.setVideoId) - savedOrder.indexOf(second.setVideoId));
 const fixtureStorage = { history: [], queue: null };
 const storageListeners = [];
+// Like the real reader, a read gives each entry its present position, whatever the page still shows.
+const fixtureRead = () => fixtureItems.map((item, index) => ({ ...structuredClone(item), index }));
 let fixtureReads = 0;
 function setActiveJob(job) { fixtureStorage.activeJob = job; storageListeners.forEach(listener => listener({ activeJob: { newValue: job } }, 'local')); }
 // Like the worker, only the newest finished operation can be undone, and only a sort that moved something.
@@ -37,13 +39,13 @@ window.chrome = {
         fixtureReads++;
         if (url.searchParams.get('scenario') === 'delayed-unindexed') while (!window.fixtureReadReady) await new Promise(resolve => setTimeout(resolve, 10));
         const complete = url.searchParams.get('scenario') !== 'reader-recovery' || fixtureReads > 1;
-        return { ok: true, complete, editable: complete, canReorder: complete, playlistId: message.playlistId, title: message.playlistId === 'WL' ? 'Watch later' : 'Research notes', fingerprint: 'demo', items: message.playlistId === 'WL' ? structuredClone(fixtureItems) : [], pages: 1, warnings: complete ? [] : ['The playlist read is incomplete.'], diagnostics: { empty: message.playlistId !== 'WL' } };
+        return { ok: true, complete, editable: complete, canReorder: complete, playlistId: message.playlistId, title: message.playlistId === 'WL' ? 'Watch later' : 'Research notes', fingerprint: 'demo', items: message.playlistId === 'WL' ? fixtureRead() : [], pages: 1, warnings: complete ? [] : ['The playlist read is incomplete.'], diagnostics: { empty: message.playlistId !== 'WL' } };
       }
       if (message.type === 'PERFORMANCE') return { ok: true, entries: [{ kind: 'sort', phase: 'completed', startedAt: Date.now(), elapsedMs: 1200, stages: { load: { calls: 1, ms: 400 }, edit: { calls: 1, ms: 200 }, verification: { calls: 1, ms: 300 }, storage: { calls: 3, ms: 12 } } }] };
       if (message.type === 'SYNC_VIEW') {
         if (url.searchParams.get('scenario') === 'view-fallback') return { ok: true, updated: false };
         renderRows();
-        return { ok: true, updated: true, snapshot: { complete: true, playlistId: 'WL', fingerprint: 'demo', editable: true, canReorder: true, items: structuredClone(fixtureItems) } };
+        return { ok: true, updated: true, snapshot: { complete: true, playlistId: 'WL', fingerprint: 'demo', editable: true, canReorder: true, items: fixtureRead() } };
       }
       if (message.type === 'STOP') { window.fixtureStop = true; window.fixtureStopJob = message.jobId; return { ok: true, stopping: true }; }
       if (message.type === 'STATUS') return { ok: true, ...structuredClone(fixtureStorage), busy: false };
@@ -81,6 +83,12 @@ window.chrome = {
       if (message.type === 'PLAYLISTS') return { ok: true, playlists: [{ playlistId: 'PLdemo', title: 'Research notes' }] };
       if (message.type === 'REMOVE') {
         const keys = new Set(message.keys);
+        window.fixtureRemoveRequest = structuredClone(message);
+        // Like the worker, a delete made from a pick is checked against the playlist as it is now.
+        if (message.basis !== undefined) {
+          const { assertPickBasis } = await import('../src/operations.js');
+          try { assertPickBasis(message.basis, fixtureRead().filter(item => keys.has(item.setVideoId)), { items: fixtureRead() }); } catch (error) { return { ok: false, error: error.message }; }
+        }
         fixtureItems.splice(0, fixtureItems.length, ...fixtureItems.filter(item => !keys.has(item.setVideoId)));
         setUndo(null);
         return { ok: true, job: { id: 'fixture-job', fingerprint: 'demo', kind: 'remove', phase: 'completed', sourceId: 'WL' } };

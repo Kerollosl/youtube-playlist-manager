@@ -124,7 +124,7 @@
   function messageDialog(title, text) { const body = dialog(title); body.append(element('p', text, 'error-copy')); if (/saved operation before starting another/i.test(text)) body.append(button('Review saved operation', recoveryDialog)); else if (playlistId()) body.append(button('Check playlist reader', readerDialog)); footer(body); }
   function announce(text) { const full = String(text || ''); notice(full.length > 140 ? `${full.slice(0, 110).trim()}…` : full, full.length > 140 ? 'Details' : null, () => messageDialog('Operation details', full)); }
   function refreshNotice(text) { notice(text, 'Refresh', () => location.reload(), true); }
-  function report(error) { closePanel(); if (/saved operation before starting another/i.test(error?.message || '')) { notice('A stopped operation needs review.', 'Review', recoveryDialog, true, 'error'); return; } if (/^Storage is full/.test(error?.message || '')) { notice('Storage is full.', 'Review history', recoveryDialog, true, 'error'); return; } if (error?.refreshPage) { refreshNotice(error.message); return; } const full = error?.message || String(error); notice('Couldn’t complete this step.', 'Details', () => messageDialog('Couldn’t complete this step', full), true, 'error'); }
+  function report(error) { closePanel(); if (/saved operation before starting another/i.test(error?.message || '')) { notice('A stopped operation needs review.', 'Review', recoveryDialog, true, 'error'); return; } if (/^Storage is full/.test(error?.message || '')) { notice('Storage is full.', 'Review history', recoveryDialog, true, 'error'); return; } if (error?.refreshPage) { refreshNotice(error.message); return; } if (/^Nothing deleted:/.test(error?.message || '')) { notice(error.message, 'Refresh', () => location.reload(), true, 'error'); return; } const full = error?.message || String(error); notice('Couldn’t complete this step.', 'Details', () => messageDialog('Couldn’t complete this step', full), true, 'error'); }
   async function send(type, values = {}) {
     const disconnected = () => Object.assign(new Error('Extension updated. Refresh YouTube to reconnect.'), { refreshPage: true });
     if (typeof chrome === 'undefined' || typeof chrome.runtime?.sendMessage !== 'function') throw disconnected();
@@ -136,26 +136,53 @@
   }
   let byIndex = new Map(), byVideo = new Map(), byOccurrence = new Map(), selectable = 0;
   // Repeats of a video after its first copy (as duplicateOccurrences in selection.js) and videos YouTube marks unplayable.
-  let duplicates = /** @type {any[]} */ ([]), unavailable = /** @type {any[]} */ ([]);
+  let duplicates = /** @type {any[]} */ ([]), unavailable = /** @type {any[]} */ ([]), identified = false;
   function setSnapshot(value) {
-    snapshot = value; byIndex.clear(); byVideo.clear(); byOccurrence.clear(); selectable = 0; duplicates = []; unavailable = [];
+    snapshot = value; byIndex.clear(); byVideo.clear(); byOccurrence.clear(); selectable = 0; duplicates = []; unavailable = []; identified = Boolean(value?.items?.length);
     for (const item of value?.items || []) {
       // An entry without a usable video ID cannot be selected, so "all" must not count it.
-      if (validVideo(item)) { selectable++; if (byVideo.has(item.videoId)) duplicates.push(item); if (item.playable === false) unavailable.push(item); }
+      if (validVideo(item)) { selectable++; if (byVideo.has(item.videoId)) duplicates.push(item); if (item.playable === false) unavailable.push(item); if (!item.setVideoId) identified = false; }
       byIndex.set(item.index, item); byOccurrence.set(item.setVideoId, item);
       byVideo.set(item.videoId, byVideo.has(item.videoId) ? null : item);
     }
   }
   function wholePlaylist() { return Boolean(snapshot?.complete && snapshot.playlistId === playlistId()); }
-  // Replaces the selection. Whole-playlist picks come from the complete read, never from the rows on screen.
-  function pick(items, text) {
-    selected.clear(); lastAnchor = null;
+  // A row or a selected item that is exactly one entry of the complete read.
+  function matched(item) { return Boolean(item?.setVideoId) && item.key === `entry:${item.setVideoId}` && byOccurrence.get(item.setVideoId)?.videoId === item.videoId; }
+  // The read and the page describe the same playlist: every row shown and every selected video is an
+  // entry of the read. They differ when the playlist changed after the page was drawn (a sort from the
+  // header, an edit elsewhere). Rows then keep their own keys, a pick made from the read could not
+  // be shown on them, and comparing the two kinds of key selects the wrong videos.
+  function inStep(entries = loadedRows()) { return wholePlaylist() && !needsReload && entries.every(entry => matched(entry.item)) && [...selected.values()].every(matched); }
+  function outOfStep() { refreshNotice('This page no longer matches the playlist. Refresh, then select again.'); }
+  // Replaces the selection. Whole-playlist picks come from the complete read, never from the rows on
+  // screen, and only while the two are in step: no video is selected that its row shows unchecked.
+  function pick(items, text, fromRead = true, kind = '') {
+    if (fromRead && !inStep()) { outOfStep(); return; }
+    pickBasis = null; selected.clear(); lastAnchor = null;
     for (const item of items.map(canonical)) selected.set(item.key, item);
+    if (kind) pickBasis = { kind, keys: new Set(selected.keys()), notice: -1 };
     syncRows(); if (text) announce(text);
+    if (pickBasis) pickBasis.notice = noticeRevision;
+  }
+  // What "Select duplicates" or "Select unavailable videos" stood for, sent along with a delete so the
+  // worker can check it again on its own read. Taking videos out of the pick keeps it true. Adding
+  // one by hand ends it for good: the selection is then the user's own, nothing more is promised,
+  // and a notice that still says otherwise is taken down.
+  let pickBasis = /** @type {{ kind: string, keys: Set<string>, notice: number } | null} */ (null);
+  function pickKind() {
+    const basis = pickBasis;
+    if (basis && (!selected.size || [...selected.keys()].some(key => !basis.keys.has(key)))) {
+      pickBasis = null;
+      if (basis.notice === noticeRevision) notice('');
+    }
+    return pickBasis?.kind || null;
   }
   function invertSelection() {
-    const items = wholePlaylist() ? snapshot.items.filter(validVideo).map(canonical) : loadedRows().map(entry => entry.item);
-    pick(items.filter(item => !selected.has(item.key)));
+    // A read that cannot name its entries is never in step: there the rows on screen are all there is to invert.
+    if (!wholePlaylist() || !identified) { pick(loadedRows().map(entry => entry.item).filter(item => !selected.has(item.key)), '', false); return; }
+    if (!inStep()) { outOfStep(); return; }
+    pick(snapshot.items.filter(validVideo).map(canonical).filter(item => !selected.has(item.key)));
   }
   function canonical(item) { return { ...item, key: item.setVideoId ? `entry:${item.setVideoId}` : item.key }; }
   // Every scan re-reads every loaded row, so on a long playlist each link is parsed once per href.
@@ -220,6 +247,7 @@
     if (toggleButton) { toggleButton.title = enabled ? 'Exit video selection' : 'Select videos'; toggleButton.setAttribute('aria-label', toggleButton.title); }
     // Hidden selection UI needs no video enumeration or toolbar rendering.
     if (!enabled) return;
+    if (pickBasis) pickKind();
     const count = snapshot?.complete && snapshot.playlistId === playlistId() ? selectable : (entries || loadedRows()).length;
     const label = /** @type {HTMLElement} */ (root.querySelector('.count'));
     const queued = operationStatus.queue?.items?.length || 0, active = operationStatus.activeJob;
@@ -641,7 +669,8 @@
     finally { readPending = false; update(); if (enabled && scope !== capturedScope && playlistId()) readPlaylist(); }
   }
   function toggle(value) { enabled = value; bar.hidden = !value; observeTargets(); if (!value) { selected.clear(); lastAnchor = null; clearDrag(); showMenu(false); closeDialog(); closePanel(); notice(''); setSnapshot(null); } scan(); if (value) { maybeIntroduce(); refreshStatus(); if (!snapshot) readPlaylist(); } }
-  function selectAll() { const items = snapshot?.complete ? snapshot.items.filter(validVideo).map(canonical) : loadedRows().map(entry => entry.item); for (const item of items) selected.set(item.key, item); syncRows(); }
+  // The whole playlist when the page is in step with the read; otherwise the rows shown, so every selected video is visibly checked.
+  function selectAll() { const entries = loadedRows(), items = inStep(entries) ? snapshot.items.filter(validVideo).map(canonical) : entries.map(entry => entry.item); for (const item of items) selected.set(item.key, item); scan(entries); }
   function deselect() { selected.clear(); lastAnchor = null; syncRows(); }
   function menuButtons() { return [.../** @type {NodeListOf<HTMLButtonElement>} */ (menu.querySelectorAll('button:not(:disabled)'))].filter(node => node.getClientRects().length); }
   function showMenu(value, focus = true) {
@@ -672,17 +701,17 @@
     add('link', 'NotebookLM', 'Add the selected videos to a new notebook', notebookSummary, !selected.size);
     divide(); group('Organize');
     add('copy', 'Copy selection', 'Keep a reusable copy for another playlist', () => queueSelection('copy'), !selected.size);
-    const editReason = !selected.size ? 'Select videos first' : needsReload ? 'Refresh YouTube before editing again' : !exact ? 'Wait for the complete playlist to load' : !snapshot?.editable ? 'This playlist is not editable' : null;
+    const editReason = !selected.size ? 'Select videos first' : needsReload ? 'Refresh YouTube before editing again' : !exact ? (wholePlaylist() && identified ? 'Refresh YouTube: this page no longer matches the playlist' : 'Wait for the complete playlist to load') : !snapshot?.editable ? 'This playlist is not editable' : null;
     add('cut', 'Cut selection', editReason || 'Move only after destination copies are verified', cutDialog, Boolean(editReason));
     add('toggle', 'Move in this playlist…', editReason || (!reorderable ? 'Open a playlist that supports reordering' : 'Move the selection to the top, bottom, or a custom position'), reorderDialog, !reorderable);
     add('all', selected.size ? 'Sort selected videos…' : 'Sort playlist…', selected.size ? `Order only the ${plural(selected.size, 'selected video')}` : 'Order the entire playlist by title, channel, or duration', sortDialog, needsReload || !snapshot?.complete || !snapshot?.editable || !snapshot?.canReorder || !snapshot?.items.length || Boolean(selected.size && !exact));
     // Offered only while the last thing done here was a sort of this playlist.
     if (undoTarget()) add('undo', 'Undo last sort…', 'Put the videos back in the order they had before the sort', () => undoSortDialog(), needsReload || !snapshot?.complete || !snapshot.editable || !snapshot.canReorder);
     // Shown only when there is something to pick, so an ordinary playlist's menu stays short.
-    const repeats = wholePlaylist() ? duplicates.length : 0, gone = wholePlaylist() ? unavailable.length : 0;
+    const repeats = wholePlaylist() && identified ? duplicates.length : 0, gone = wholePlaylist() && identified ? unavailable.length : 0;
     if (repeats || gone || selected.size) { divide(); group('Select'); }
-    if (repeats) add('all', `Select ${plural(repeats, 'duplicate')}`, 'Pick every repeat of a video. The first copy of each video stays unselected', () => pick(duplicates, `${plural(repeats, 'duplicate')} selected. The first copy of each video stays.`));
-    if (gone) add('all', `Select ${plural(gone, 'unavailable video')}`, 'Pick deleted, private and otherwise unplayable videos', () => pick(unavailable, `${plural(gone, 'unavailable video')} selected.`));
+    if (repeats) add('all', `Select ${plural(repeats, 'duplicate')}`, 'Pick every repeat of a video. The first copy of each video stays unselected', () => pick(duplicates, `${plural(repeats, 'duplicate')} selected. The first copy of each video stays.`, true, 'duplicates'));
+    if (gone) add('all', `Select ${plural(gone, 'unavailable video')}`, 'Pick deleted, private and otherwise unplayable videos', () => pick(unavailable, `${plural(gone, 'unavailable video')} selected.`, true, 'unavailable'));
     if (selected.size) add('mixed', 'Invert selection', 'Select the other videos instead', invertSelection);
     divide();
     add('trash', 'Delete from playlist…', editReason || 'Review titles before permanent removal', () => deleteSelected(), Boolean(editReason), true);
@@ -974,10 +1003,12 @@
     const foot = element('div', '', 'footer'); foot.append(button('Cancel', () => { closePanel(); /** @type {HTMLElement} */ (root.querySelector('[data-action="menu"]')).focus(); }), button(label, handler, `text ${danger ? 'danger' : 'primary'}`)); body.append(foot); return foot;
   }
   function deleteSelected(summarized = false) {
-    const args = selectionArgs(), capturedScope = scope, count = selected.size;
+    const basis = pickKind(), args = { ...selectionArgs(), ...(basis ? { basis } : {}) }, capturedScope = scope, count = selected.size;
     const body = compact(summarized ? 'YT prompt copied' : `Delete ${count} ${count === 1 ? "video" : "videos"}?`);
     if (summarized) body.append(element('p', 'Press ⌥Space to open Gemini, then paste.'));
     body.append(element('p', `${summarized ? `Also delete ${count === 1 ? 'this video' : `these ${count} videos`}? ` : ''}Permanently remove from ${snapshot.title || 'this playlist'}. A playlist backup is saved first.`));
+    // Says exactly what is checked again just before the delete, and only while that still applies.
+    if (basis) body.append(element('p', basis === 'duplicates' ? 'Only repeats are selected. If a video’s other copy has gone by now, nothing is deleted.' : 'If any of these is available again by now, nothing is deleted.'));
     listVideos(body, [...selected.values()]);
     const foot = compactActions(body, `Delete ${count}`, () => { if (navigationScope() !== capturedScope) throw new Error('The playlist changed. Select videos again.'); return operation('REMOVE', args); }, true);
     if (!summarized) return;
