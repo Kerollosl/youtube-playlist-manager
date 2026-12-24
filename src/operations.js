@@ -76,9 +76,12 @@ export function reorderPlan(snapshot, keys, position, beforeId) {
   return orderPlan(snapshot, desired.map(item => item.setVideoId));
 }
 
-export function sortPlan(snapshot, keys, sortBy, descending = true) {
+// `reverse` and `shuffle` rearrange the current order instead of comparing values, so
+// `descending` does not apply to them. A shuffle is drawn here, once: the job then
+// journals and verifies that one planned order like any other sort.
+export function sortPlan(snapshot, keys, sortBy, descending = true, random = Math.random) {
   const selected = new Set(exactItems(keys, snapshot).map(item => item.setVideoId));
-  if (!['title', 'channel', 'duration'].includes(sortBy)) throw new Error('Choose title, channel, or duration.');
+  if (!['title', 'channel', 'duration', 'reverse', 'shuffle'].includes(sortBy)) throw new Error('Choose title, channel, duration, reverse, or shuffle.');
   if (typeof descending !== 'boolean') throw new Error('Choose ascending or descending order.');
   // Start in playlist order so equal values stay stable regardless of click order.
   const moving = snapshot.items.filter(item => selected.has(item.setVideoId));
@@ -86,7 +89,11 @@ export function sortPlan(snapshot, keys, sortBy, descending = true) {
   const consecutive = snapshot.items.slice(first, first + moving.length).every(item => selected.has(item.setVideoId));
   const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
   const compare = sortBy === 'duration' ? (a, b) => (a.durationSeconds || 0) - (b.durationSeconds || 0) : (a, b) => collator.compare(a[sortBy] || '', b[sortBy] || '');
-  moving.sort((a, b) => (descending ? -1 : 1) * compare(a, b));
+  if (sortBy === 'reverse') moving.reverse();
+  else if (sortBy === 'shuffle') for (let i = moving.length - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1));
+    [moving[i], moving[j]] = [moving[j], moving[i]];
+  } else moving.sort((a, b) => (descending ? -1 : 1) * compare(a, b));
   const desired = consecutive
     ? [...snapshot.items.slice(0, first), ...moving, ...snapshot.items.slice(first + moving.length)]
     : [...moving, ...snapshot.items.filter(item => !selected.has(item.setVideoId))];

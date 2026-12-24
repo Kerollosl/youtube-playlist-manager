@@ -135,14 +135,27 @@
     return result;
   }
   let byIndex = new Map(), byVideo = new Map(), byOccurrence = new Map(), selectable = 0;
+  // Repeats of a video after its first copy (as duplicateOccurrences in selection.js) and videos YouTube marks unplayable.
+  let duplicates = /** @type {any[]} */ ([]), unavailable = /** @type {any[]} */ ([]);
   function setSnapshot(value) {
-    snapshot = value; byIndex.clear(); byVideo.clear(); byOccurrence.clear(); selectable = 0;
+    snapshot = value; byIndex.clear(); byVideo.clear(); byOccurrence.clear(); selectable = 0; duplicates = []; unavailable = [];
     for (const item of value?.items || []) {
+      // An entry without a usable video ID cannot be selected, so "all" must not count it.
+      if (validVideo(item)) { selectable++; if (byVideo.has(item.videoId)) duplicates.push(item); if (item.playable === false) unavailable.push(item); }
       byIndex.set(item.index, item); byOccurrence.set(item.setVideoId, item);
       byVideo.set(item.videoId, byVideo.has(item.videoId) ? null : item);
-      // An entry without a usable video ID cannot be selected, so "all" must not count it.
-      if (validVideo(item)) selectable++;
     }
+  }
+  function wholePlaylist() { return Boolean(snapshot?.complete && snapshot.playlistId === playlistId()); }
+  // Replaces the selection. Whole-playlist picks come from the complete read, never from the rows on screen.
+  function pick(items, text) {
+    selected.clear(); lastAnchor = null;
+    for (const item of items.map(canonical)) selected.set(item.key, item);
+    syncRows(); if (text) announce(text);
+  }
+  function invertSelection() {
+    const items = wholePlaylist() ? snapshot.items.filter(validVideo).map(canonical) : loadedRows().map(entry => entry.item);
+    pick(items.filter(item => !selected.has(item.key)));
   }
   function canonical(item) { return { ...item, key: item.setVideoId ? `entry:${item.setVideoId}` : item.key }; }
   // Every scan re-reads every loaded row, so on a long playlist each link is parsed once per href.
@@ -638,7 +651,7 @@
   function buildMenu(entries = loadedRows()) {
     const exact = exactSelection(), reorderable = canReorder(entries);
     const queued = operationStatus.queue?.items?.length || 0, active = operationStatus.activeJob;
-    const signature = JSON.stringify([selected.size, exact, reorderable, entries.length, needsReload, working, snapshot?.complete, snapshot?.editable, snapshot?.canReorder, snapshot?.items.length, queued, active?.id, active?.phase, operationStatus.historyCount ?? operationStatus.history?.length ?? 0, undoTarget()?.jobId]);
+    const signature = JSON.stringify([selected.size, exact, reorderable, entries.length, needsReload, working, snapshot?.complete, snapshot?.editable, snapshot?.canReorder, snapshot?.items.length, queued, active?.id, active?.phase, operationStatus.historyCount ?? operationStatus.history?.length ?? 0, undoTarget()?.jobId, wholePlaylist() && duplicates.length, wholePlaylist() && unavailable.length]);
     // YouTube rerenders often. Keep menu buttons stable while a click is in progress.
     if (signature === menuSignature && menu.children.length) return;
     menuSignature = signature;
@@ -664,6 +677,12 @@
     add('all', selected.size ? 'Sort selected videos…' : 'Sort playlist…', selected.size ? `Order only the ${plural(selected.size, 'selected video')}` : 'Order the entire playlist by title, channel, or duration', sortDialog, needsReload || !snapshot?.complete || !snapshot?.editable || !snapshot?.canReorder || !snapshot?.items.length || Boolean(selected.size && !exact));
     // Offered only while the last thing done here was a sort of this playlist.
     if (undoTarget()) add('undo', 'Undo last sort…', 'Put the videos back in the order they had before the sort', () => undoSortDialog(), needsReload || !snapshot?.complete || !snapshot.editable || !snapshot.canReorder);
+    // Shown only when there is something to pick, so an ordinary playlist's menu stays short.
+    const repeats = wholePlaylist() ? duplicates.length : 0, gone = wholePlaylist() ? unavailable.length : 0;
+    if (repeats || gone || selected.size) { divide(); group('Select'); }
+    if (repeats) add('all', `Select ${plural(repeats, 'duplicate')}`, 'Pick every repeat of a video. The first copy of each video stays unselected', () => pick(duplicates, `${plural(repeats, 'duplicate')} selected. The first copy of each video stays.`));
+    if (gone) add('all', `Select ${plural(gone, 'unavailable video')}`, 'Pick deleted, private and otherwise unplayable videos', () => pick(unavailable, `${plural(gone, 'unavailable video')} selected.`));
+    if (selected.size) add('mixed', 'Invert selection', 'Select the other videos instead', invertSelection);
     divide();
     add('trash', 'Delete from playlist…', editReason || 'Review titles before permanent removal', () => deleteSelected(), Boolean(editReason), true);
     if (focusedText) menuButtons().find(node => node.textContent === focusedText)?.focus();
@@ -905,9 +924,15 @@
       for (const [value, title] of values) { const option = element('option', title); option.value = value; select.append(option); }
       body.append(label, select); return select;
     };
-    const by = field('sort-by', 'Sort by', [['duration', 'Duration'], ['title', 'Title'], ['channel', 'Channel']]);
+    const by = field('sort-by', 'Sort by', [['duration', 'Duration'], ['title', 'Title'], ['channel', 'Channel'], ['reverse', 'Current order, reversed'], ['shuffle', 'Random (shuffle)']]);
     const direction = field('sort-direction', 'Order', [['descending', 'Descending'], ['ascending', 'Ascending']]);
-    compactActions(body, 'Sort', () => { if (navigationScope() !== capturedScope) throw new Error('The playlist changed. Review sorting again.'); return operation('SORT', { ...args, sortBy: by.value, descending: direction.value === 'descending' }); });
+    const foot = compactActions(body, 'Sort', () => { if (navigationScope() !== capturedScope) throw new Error('The playlist changed. Review sorting again.'); return operation('SORT', { ...args, sortBy: by.value, descending: direction.value === 'descending' }); });
+    // Reverse and shuffle have no direction. Nothing is sent until the button, which names the action.
+    by.addEventListener('change', () => {
+      const arrange = ['reverse', 'shuffle'].includes(by.value);
+      direction.hidden = /** @type {HTMLElement} */ (direction.previousElementSibling).hidden = arrange;
+      /** @type {HTMLElement} */ (foot.lastChild).textContent = by.value === 'reverse' ? 'Reverse' : by.value === 'shuffle' ? 'Shuffle' : 'Sort';
+    });
   }
   function clearDrop() {
     dropRow?.classList.remove('yt-multiselect-drop-before', 'yt-multiselect-drop-after');

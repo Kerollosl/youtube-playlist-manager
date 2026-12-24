@@ -86,6 +86,7 @@ window.chrome = {
         return { ok: true, job: { id: 'fixture-job', fingerprint: 'demo', kind: 'remove', phase: 'completed', sourceId: 'WL' } };
       }
       if (message.type === 'SORT') {
+        window.fixtureSortRequest = structuredClone(message);
         const { sortPlan } = await import('../src/operations.js');
         const plan = sortPlan({ complete: true, fingerprint: 'demo', items: fixtureItems }, message.keys, message.sortBy, message.descending);
         if (url.searchParams.get('scenario') === 'stop') {

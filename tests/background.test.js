@@ -745,6 +745,31 @@ test('undo last sort also returns a stopped sort to where it started, and can it
   await send({ type: 'DISMISS', jobId: data.activeJob.id });
   assert.equal(data.undoSort, null);
 });
+test('reverse and shuffle run as sorts: one planned order, journaled, verified, and undoable', async () => {
+  reset(); playlists.WL.items = titled(70);
+  const before = order();
+  const reversed = await send({ type: 'SORT', playlistId: 'WL', keys: before, expectedOrder: before, expectedFingerprint: fingerprints, sortBy: 'reverse' });
+  assert.equal(reversed.ok, true, reversed.error); assert.deepEqual(order(), [...before].reverse());
+  assert.equal(data.history[0].kind, 'sort'); assert.equal(data.history[0].sortBy, 'reverse');
+  const random = Math.random; let draws = 0;
+  // A fixed sequence stands in for chance so the planned order can be checked exactly.
+  Math.random = () => { draws++; return (draws * 37 % 100) / 100; };
+  let shuffled;
+  const current = order(); edits = []; mutationRequests = [];
+  try { shuffled = await send({ type: 'SORT', playlistId: 'WL', keys: current, expectedOrder: current, expectedFingerprint: fingerprints, sortBy: 'shuffle' }); }
+  finally { Math.random = random; }
+  assert.equal(shuffled.ok, true, shuffled.error);
+  // Chance was consulted once, while planning; verification and later batches reuse that plan.
+  assert.equal(draws, 69);
+  assert.deepEqual(order(), payload(data.history[0], 'desiredIds'));
+  assert.notDeepEqual(order(), current); assert.deepEqual(order().sort(), [...before].sort());
+  assert.equal(mutationRequests.length, Math.ceil(edits.length / 50)); assert.ok(mutationRequests.every(request => request.actions.length <= 50));
+  assert.equal(data.history[0].sortBy, 'shuffle'); assert.deepEqual(data.undoSort, { jobId: shuffled.job.id, playlistId: 'WL' });
+  const undone = await undo(shuffled.job.id);
+  assert.equal(undone.ok, true, undone.error); assert.deepEqual(order(), current);
+  const unknown = await send({ type: 'SORT', playlistId: 'WL', keys: current, expectedFingerprint: fingerprints, sortBy: 'random' });
+  assert.equal(unknown.ok, false); assert.equal(data.activeJob, null);
+});
 test('performance stores bounded measured stages without playlist contents', async () => {
   reset();
   await send({ type: 'TRANSFER', playlistId: 'WL', keys: ['one'], expectedFingerprint: fingerprints, targetId: 'PLtarget' });
