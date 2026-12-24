@@ -158,7 +158,19 @@ export async function fetchPlaylistEntries(playlistId, fetchImpl = fetch) {
   const url = `https://www.youtube.com/feeds/videos.xml?playlist_id=${encodeURIComponent(playlistId)}`;
   const response = await fetchImpl(url);
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  return parseAtomEntries(await response.text());
+  const text = await response.text();
+  // A consent, sign-in or error page also answers 200. Read as a feed it has no entries, the
+  // playlist would count as checked, and its clock would move past uploads nobody saw.
+  if (!isAtomFeed(text)) throw new Error('YouTube did not return a feed');
+  return parseAtomEntries(text);
+}
+
+// A whole Atom document: the feed element at the root, closed at the end. A real feed with no
+// entries passes; a page of HTML or a response cut off part-way does not.
+export function isAtomFeed(text) {
+  return typeof text === 'string'
+    && /^\uFEFF?\s*(?:<\?xml[^>]*\?>\s*)?<feed\s[^>]*xmlns="http:\/\/www\.w3\.org\/2005\/Atom"[^>]*>/.test(text)
+    && /<\/feed>\s*$/.test(text);
 }
 
 // Sync decision: a video is new if it was published after the last sync and has

@@ -24,6 +24,8 @@ const send = (sender, type) => new Promise(resolve => {
 });
 const sender = { id: chrome.runtime.id, url: base + 'src/popup.html' };
 const realFetch = globalThis.fetch;
+const FEED = '<?xml version="1.0" encoding="UTF-8"?>\n<feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns="http://www.w3.org/2005/Atom">'
+  + '<entry><yt:videoId>abcdefghijk</yt:videoId><published>2026-01-02T00:00:00Z</published><title>New</title></entry></feed>\n';
 
 test('a worker restart clears the stale running flag before accepting sync', async () => {
   assert.equal((await send(sender, 'WL_STATUS')).running, false);
@@ -116,7 +118,7 @@ test('a background tab that loads is used and handed back for closing; a failed 
 test('a sync that cannot get a YouTube tab ends cleanly and can be started again', async t => {
   const browser = noYouTubeTab(); t.after(() => { browser.restore(); globalThis.fetch = realFetch; data[KEYS.sources] = []; });
   data[KEYS.sources] = [{ id: 'PLabcdefghij1' }];
-  globalThis.fetch = async () => ({ ok: true, text: async () => '<entry><yt:videoId>abcdefghijk</yt:videoId><published>2026-01-02T00:00:00Z</published><title>New</title></entry>' });
+  globalThis.fetch = async () => ({ ok: true, text: async () => FEED });
   const pending = runWatchLaterSync();
   await browser.listening();
   for (const listener of browser.removed) listener(9);
@@ -139,7 +141,7 @@ test('sync reads Watch Later through the playlist reader and refuses to add on a
     return [{ result: { ok: true, status: 200 } }];
   } };
   data[KEYS.sources] = [{ id: 'PLabcdefghij1' }];
-  globalThis.fetch = async () => ({ ok: true, text: async () => '<entry><yt:videoId>abcdefghijk</yt:videoId><published>2026-01-02T00:00:00Z</published><title>New</title></entry>' });
+  globalThis.fetch = async () => ({ ok: true, text: async () => FEED });
   const incomplete = read;
   read = { ...incomplete, complete: false, warnings: ['Could not read YouTube. Try again.'] };
   const refused = await runWatchLaterSync();

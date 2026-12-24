@@ -6,7 +6,7 @@ import { webcrypto } from 'node:crypto';
 import { youtubeCommand } from '../src/youtube-api.js';
 import {
   KEYS, extractPlaylistId, normalizeSources, exportSources, parseImport, mergeSources, buildRows, setChosen,
-  parseAtomEntries, selectNewEntries, feedLooksTruncated, createSync, addVideoInPage, readWatchLater
+  parseAtomEntries, selectNewEntries, feedLooksTruncated, createSync, addVideoInPage, readWatchLater, fetchPlaylistEntries, isAtomFeed
 } from '../src/watch-later.js';
 
 const INNERTUBE = fs.readFileSync(new URL('../src/innertube.js', import.meta.url), 'utf8');
@@ -122,6 +122,46 @@ test('feed parsing decodes entities and skips malformed entries; new-entry selec
   const two = [{ videoId: 'a', publishedMs: 100 }, { videoId: 'b', publishedMs: 200 }, { videoId: 'c', publishedMs: 300 }];
   assert.deepEqual(selectNewEntries(two, 150, new Set(['c'])).map(e => e.videoId), ['b']);
   assert.equal(selectNewEntries(two, undefined, new Set()).length, 3);
+});
+
+// What YouTube serves at /feeds/videos.xml, with or without uploads in it.
+const atom = (entries = '') => `<?xml version="1.0" encoding="UTF-8"?>\n<feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns:media="http://search.yahoo.com/mrss/" xmlns="http://www.w3.org/2005/Atom">\n <title>Playlist</title>\n${entries}</feed>\n`;
+const upload = (id, ms) => ` <entry>\n  <yt:videoId>${id}</yt:videoId>\n  <title>${id}</title>\n  <published>${new Date(ms).toISOString()}</published>\n </entry>\n`;
+const answering = (body, status = 200) => async url => { assert.equal(url, `https://www.youtube.com/feeds/videos.xml?playlist_id=${PL(1)}`); return new Response(body, { status }); };
+
+test('a 200 answer that is not a feed is a failed read; a real feed with no entries is a read', async () => {
+  assert.deepEqual((await fetchPlaylistEntries(PL(1), answering(atom(upload('aaaaaaaaaaa', 3000))))).map(entry => [entry.videoId, entry.publishedMs]), [['aaaaaaaaaaa', 3000]]);
+  assert.deepEqual(await fetchPlaylistEntries(PL(1), answering(atom())), []);
+  assert.deepEqual(await fetchPlaylistEntries(PL(1), answering('\uFEFF' + atom())), []);
+  for (const [name, body] of [
+    ['a consent page', '<!DOCTYPE html><html><body>Before you continue to YouTube</body></html>'],
+    ['an empty body', ''],
+    ['JSON', '{"error":"nope"}'],
+    ['a page that mentions a feed', '<html><body><feed xmlns="http://www.w3.org/2005/Atom"></feed></body></html>'],
+    ['another kind of XML', '<?xml version="1.0"?><rss version="2.0"><channel></channel></rss>'],
+    ['a feed cut off part-way', atom(upload('aaaaaaaaaaa', 3000)).split('</feed>')[0]]
+  ]) {
+    assert.equal(isAtomFeed(body), false, name);
+    await assert.rejects(fetchPlaylistEntries(PL(1), answering(body)), /did not return a feed/, name);
+  }
+  await assert.rejects(fetchPlaylistEntries(PL(1), answering(atom(), 404)), /HTTP 404/);
+});
+
+test('a page served in place of a feed does not move that playlist past uploads nobody saw', async () => {
+  let body = '<html><body>Before you continue to YouTube</body></html>';
+  const h = harness({ sources: [{ id: PL(1) }, { id: PL(2) }], stored: { [KEYS.lastSync]: 1000 }, wl: [{ ok: true, ids: [], fingerprint: 'fp1' }, landing()] });
+  h.deps.fetchEntries = id => id === PL(1) ? fetchPlaylistEntries(id, async () => new Response(body, { status: 200 })) : Promise.resolve([]);
+  h.deps.now = () => 5000;
+  const first = await h.sync.runSync();
+  assert.deepEqual([first.added, first.errors], [0, 1]);
+  assert.deepEqual(h.data[KEYS.behind], { [PL(1)]: 1000 });
+  assert.ok(h.data[KEYS.log].some(entry => entry.level === 'error' && /did not return a feed/.test(entry.text)));
+  // The feed is back. Its upload from before the failed sync is still found.
+  body = atom(upload('aaaaaaaaaaa', 3000));
+  const second = await h.sync.runSync();
+  assert.deepEqual([second.added, second.errors], [1, 0]);
+  assert.deepEqual(h.added, ['aaaaaaaaaaa']);
+  assert.deepEqual(h.data[KEYS.behind], {});
 });
 
 function harness({ sources, stored = {}, feeds = {}, wl = [{ ok: true, ids: [], fingerprint: 'fp1' }], addResults = {}, afterIds } = {}) {
