@@ -1311,6 +1311,13 @@ test('an undo that YouTube certainly carried out no part of leaves the delete un
     assert.equal((await undoDelete(id)).ok, true); assert.deepEqual(videos(), before.map(entry => entry.videoId));
   }
 });
+test('an undo stopped after YouTube accepted videos it never showed does not offer to send them again', async () => {
+  const { id } = await deleted(Array.from({ length: 11 }, (_, i) => i), { count: 12 });
+  const result = await withEdits(async () => { await send({ type: 'STOP', jobId: data.activeJob.id }); return [{ result: { ok: true } }]; }, () => undoDelete(id));
+  assert.equal(result.stopped, true, result.error); assert.deepEqual([result.job.copied, result.job.missing.length, data.activeJob.phase], [[], 10, 'stopped']);
+  await send({ type: 'DISMISS', jobId: result.job.id });
+  assert.equal(data.undoSort, null); assert.equal(data.history[0].restores, id);
+});
 test('closing an undo whose worker died frees the delete only if the journal shows that nothing was sent', async () => {
   for (const sending of [false, true]) {
     const { id, undo } = await deleted([1]), set = chrome.storage.local.set; let journal;
