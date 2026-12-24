@@ -63,6 +63,14 @@ test('videos already in the destination count as saved; missing ones still block
   assert.doesNotThrow(() => assertCopied(op, { ...target, items: [a, b] }));
   assert.throws(() => assertCopied(op, { ...target, items: [a] }), /missing/);
 });
+test('a video that was already in the destination must still be there before its original goes', async () => {
+  const io = memoryIO(); const op = job();
+  io.states.PLdest.items = [structuredClone(a)]; op.targetBefore.items = [structuredClone(a)];
+  await copyItems(op, io);
+  io.states.PLdest.items = io.states.PLdest.items.filter(item => item.videoId !== a.videoId);
+  await assert.rejects(removeItems(op, io), /missing/);
+  assert.equal(io.states.WL.items.length, 2);
+});
 test('a destination deletion or account switch prevents source removal', async () => {
   const io = memoryIO(); const op = job(); await copyItems(op, io);
   io.states.PLdest.items.pop();

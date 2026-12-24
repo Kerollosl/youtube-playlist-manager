@@ -59,6 +59,8 @@ export function assertCopied(job, destination) {
       throw new Error('A destination copy is missing. Source videos will be kept.');
     }
   }
+  // Videos that were already there were not added, but they are the copy that will be left.
+  if (job.items.some(item => !actual[item.videoId])) throw new Error('A destination copy is missing. Source videos will be kept.');
 }
 
 export function reorderPlan(snapshot, keys, position, beforeId) {
