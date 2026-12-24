@@ -157,7 +157,8 @@ export async function youtubeCommand(command) {
       if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('YouTube returned an unexpected response.');
       if (data.error || (data.status && data.status !== 'STATUS_SUCCEEDED')) {
         throw Object.assign(new Error(`YouTube rejected the request${data.error?.code ? ` (${data.error.code})` : ''}. Refresh before retrying.`),
-          { refused: !(data.error?.code >= 500) });
+          // A failed create that still names a playlist may have made it.
+          { refused: !(data.error?.code >= 500) && !(path === 'playlist/create' && data.playlistId) });
       }
       if (containers(data.alerts, 'alertRenderer').some(alert => alert.type === 'ERROR')) {
         // An answered edit is settled. A new playlist may exist even beside an error notice.

@@ -63,6 +63,11 @@ test('videos already in the destination count as saved; missing ones still block
   assert.doesNotThrow(() => assertCopied(op, { ...target, items: [a, b] }));
   assert.throws(() => assertCopied(op, { ...target, items: [a] }), /missing/);
 });
+test('a move whose destination is its source removes nothing', async () => {
+  const io = memoryIO(); const op = { ...job(), targetId: 'WL', targetBefore: { ...structuredClone(target), playlistId: 'WL' } };
+  await assert.rejects(removeItems(op, io), /same playlist/);
+  assert.equal(io.calls.length, 0); assert.equal(io.states.WL.items.length, 2);
+});
 test('a video that was already in the destination must still be there before its original goes', async () => {
   const io = memoryIO(); const op = job();
   io.states.PLdest.items = [structuredClone(a)]; op.targetBefore.items = [structuredClone(a)];

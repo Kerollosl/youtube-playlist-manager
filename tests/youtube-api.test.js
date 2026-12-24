@@ -679,7 +679,10 @@ test('a change says whether YouTube certainly refused it or the outcome is unkno
     ['a rejection', { error: { code: 400 } }, true, true], ['a server error in the body', { error: { code: 503 } }, false, false],
     ['a failed status', { status: 'STATUS_FAILED' }, true, true], ['no confirmation at all', {}, false, false],
     // An answered edit is settled; a playlist may have been made even though a notice came with it.
-    ['an error notice', alert, true, false]
+    ['an error notice', alert, true, false],
+    // Nor is a failure that names a playlist proof that there is none.
+    ['a failed status with a playlist', { status: 'STATUS_FAILED', playlistId: 'PLnew' }, true, false],
+    ['a rejection with a playlist', { error: { code: 400 }, playlistId: 'PLnew' }, true, false]
   ]) for (const [command, refused] of [[addOne, refusedEdit], [create, refusedCreate]]) {
     const { injected, calls } = page([answer]);
     const result = await injected(command);

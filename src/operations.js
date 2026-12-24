@@ -51,6 +51,8 @@ export function addedCounts(job) {
 export function assertCopied(job, destination) {
   assertAccount(destination, job.fingerprint);
   if (destination.playlistId !== job.targetId) throw new Error('The destination changed.');
+  // Every check before a removal comes through here: a source is never its own copy.
+  if (job.kind === 'move' && job.targetId === job.sourceId) throw new Error('The destination is the same playlist as the source. Source videos will be kept.');
   const actual = counts(destination.items);
   const baseline = counts(job.targetBefore.items);
   const added = addedCounts(job);

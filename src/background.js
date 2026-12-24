@@ -85,6 +85,8 @@ async function createPlaylist(tabId, job) {
     await discardJob(chrome.storage.local, job);
     throw new Error(`No playlist was created: ${error.message}`);
   }
+  // None of these can be new. As the destination, the source itself would pass for its own copy.
+  if ([job.sourceId, 'WL', 'LL'].includes(made.playlistId)) throw new Error(unconfirmed(title));
   // Before anything else, the journal learns which playlist it is. It held nothing before this
   // operation, so the check before originals are removed asks for the first video as well.
   Object.assign(job, { targetId: made.playlistId, intent: null, phase: 'copying',

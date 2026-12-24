@@ -1498,6 +1498,26 @@ for (const [name, answer, exists] of [
   }, { answer });
   assert.equal(creates.length, 1); assert.equal(edits.length, 0); assert.deepEqual(order(), wl); assert.equal('PLnew' in playlists, exists);
 });
+for (const named of ['WL', 'LL', 'PLsource']) test(`an answer that names ${named} as the new playlist is not believed`, async () => {
+  reset(); const sourceId = named === 'PLsource' ? named : 'WL';
+  for (const id of ['LL', 'PLsource']) playlists[id] = { ...clone(playlists.WL), playlistId: id };
+  playlists[sourceId].items = titled(3);
+  const result = await withCreate(() => saveNew([0], { playlistId: sourceId }), { answer: () => [{ result: { ok: true, playlistId: named } }] });
+  assert.equal(result.ok, false); assert.match(result.error, /^YouTube did not confirm the new playlist “Road trip”, so it may exist/);
+  assert.deepEqual([data.activeJob.phase, data.activeJob.targetId, data.activeJob.intent.kind], ['interrupted', undefined, 'create']);
+  assert.equal((await send({ type: 'FINISH_MOVE', jobId: data.activeJob.id })).ok, false);
+  assert.equal(edits.length, 0); assert.equal(playlists[sourceId].items.length, 3);
+});
+test('a saved move into its own source is neither checked off nor finished', async () => {
+  reset(); playlists.WL.items = titled(3);
+  assert.equal((await withCreate(() => saveNew([0]))).ok, true);
+  data.activeJob.targetId = 'WL';
+  for (const phase of ['ready_to_remove', 'interrupted']) {
+    data.activeJob.phase = phase; const saved = clone(data.activeJob);
+    for (const type of ['FINISH_MOVE', 'CHECK_OPERATION']) assert.equal((await quickly(() => send({ type, jobId: saved.id }))).ok, false, `${type} ${phase}`);
+    assert.deepEqual(data.activeJob, saved); assert.equal(edits.length, 0); assert.equal(playlists.WL.items.length, 3);
+  }
+});
 test('a worker that dies while creating leaves a journal that never creates again', async () => {
   reset(); playlists.WL.items = titled(3);
   let journal; await withCreate(() => saveNew([0, 1]), { answer: made => { journal = clone(data); made(); return [{ result: { ok: true, playlistId: 'PLnew' } }]; } });
