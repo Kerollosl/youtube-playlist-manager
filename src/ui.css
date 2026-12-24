@@ -193,6 +193,7 @@ button svg {
   flex:1;
   min-width:0;
   line-height:1.45;
+  overflow-wrap:anywhere;
 }
 .toast button {
   color:var(--blue);
@@ -370,6 +371,7 @@ button svg {
   max-width:calc(100vw - 24px);
   max-height:65vh;
   overflow:auto;
+  overflow-wrap:anywhere;
   background:var(--surface);
   border-radius:12px;
   padding:12px;
@@ -587,6 +589,14 @@ button svg {
   }
   .menu,.panel {
     max-width:calc(100vw - 16px);
+  }
+  /* A link carries a playlist's name: it goes below the text rather than squeezing it. */
+  .toast:has(.toast-link) {
+    flex-wrap:wrap;
+    justify-content:flex-end;
+  }
+  .toast:has(.toast-link) .toast-message {
+    flex-basis:180px;
   }
   .backdrop {
     padding:12px;

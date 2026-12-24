@@ -1502,6 +1502,34 @@ class BrowserFixture(unittest.TestCase):
         }''')
         page.get_by_role('button', name='Undo delete', exact=True).click()
         expect(page.locator('.panel')).to_contain_text('YouTube did not confirm the last request, so it is not known whether any of the videos are back. Nothing was removed.')
+    def test_a_long_name_without_spaces_stays_inside_the_panel_and_the_notice(self):
+        name = 'W' * 150
+        for answer in ('yes', 'lost', 'unverified'):
+            page = self.open_page(320)
+            if answer == 'unverified':
+                page.evaluate('''title => { fixtureStorage.activeJob = {id: 'long', kind: 'move', phase: 'interrupted', sourceId: 'WL', targetId: 'PLnew', targetBefore: {title}, created: {title}, items: [fixtureItems[0]], copied: [], removed: []}; }''', name)
+                page.locator('.yt-multiselect-checkbox').first.press('Space')
+                page.locator('[data-action=save]').click()
+            else:
+                page.evaluate('answer => { window.fixtureCreate = answer; }', answer)
+                field = self.open_new_playlist(page, (0,)); field.fill(name); field.press('Enter')
+            panel = page.locator('.panel')
+            expect(panel).to_contain_text(name)
+            self.assertLessEqual(panel.evaluate('node => node.scrollWidth - node.clientWidth'), 0, answer)
+            for control in panel.locator('button,a').all():
+                box = control.bounding_box()
+                self.assertGreaterEqual(box['x'], 0); self.assertLessEqual(box['x'] + box['width'], 320, answer)
+            if answer != 'yes':
+                panel.get_by_role('button', name='Details', exact=True).click()
+                dialog = page.get_by_role('dialog'); expect(dialog).to_contain_text(name)
+                self.assertLessEqual(dialog.evaluate('node => node.scrollWidth - node.clientWidth'), 0, answer)
+                continue
+            panel.get_by_role('button', name='Close and keep videos here', exact=True).click()
+            toast = page.locator('.toast'); expect(toast).to_contain_text(name)
+            self.assertLessEqual(toast.evaluate('node => node.scrollWidth - node.clientWidth'), 0)
+            for control in toast.locator('button,a').all():
+                box = control.bounding_box()
+                self.assertGreaterEqual(box['x'], 0); self.assertLessEqual(box['x'] + box['width'], 320)
     def open_new_playlist(self, page, rows=(0, 1)):
         for index in rows: page.locator('.yt-multiselect-checkbox').nth(index).press('Space')
         page.locator('[data-action=save]').click()
