@@ -1512,10 +1512,10 @@ test('a saved move into its own source is neither checked off nor finished', asy
   reset(); playlists.WL.items = titled(3);
   assert.equal((await withCreate(() => saveNew([0]))).ok, true);
   data.activeJob.targetId = 'WL';
-  for (const phase of ['ready_to_remove', 'interrupted']) {
-    data.activeJob.phase = phase; const saved = clone(data.activeJob);
-    for (const type of ['FINISH_MOVE', 'CHECK_OPERATION']) assert.equal((await quickly(() => send({ type, jobId: saved.id }))).ok, false, `${type} ${phase}`);
-    assert.deepEqual(data.activeJob, saved); assert.equal(edits.length, 0); assert.equal(playlists.WL.items.length, 3);
+  // Finishing stops the operation; checking it again cannot make it ready once more.
+  for (const type of ['FINISH_MOVE', 'CHECK_OPERATION', 'FINISH_MOVE']) {
+    assert.equal((await quickly(() => send({ type, jobId: data.activeJob.id }))).ok, false, type);
+    assert.equal(data.activeJob.phase, 'interrupted'); assert.equal(edits.length, 0); assert.equal(playlists.WL.items.length, 3);
   }
 });
 test('a worker that dies while creating leaves a journal that never creates again', async () => {
