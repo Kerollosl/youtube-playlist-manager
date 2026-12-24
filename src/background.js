@@ -13,17 +13,21 @@ let timingWrites = Promise.resolve();
 let lastEditAt = 0;
 const validPlaylist = id => typeof id === 'string' && /^[A-Za-z0-9_-]{2,128}$/.test(id);
 const validVideo = id => typeof id === 'string' && /^[A-Za-z0-9_-]{11}$/.test(id);
-function read(tabId, playlistId, pickerVideoId, expectedFingerprint, timings, stage = 'load') {
-  return measure(timings, stage, () => readPlaylist(tabId, playlistId, pickerVideoId, expectedFingerprint));
+// `allVideos` includes the videos YouTube hides as unavailable. Left out, the page decides. A read
+// that will be compared with a backup asks for the backup's view, and a destination is read whole,
+// or a hidden video just added to it would look as if it never arrived.
+function read(tabId, playlistId, pickerVideoId, expectedFingerprint, timings, stage = 'load', allVideos) {
+  return measure(timings, stage, () => readPlaylist(tabId, playlistId, pickerVideoId, expectedFingerprint, allVideos));
 }
-async function readPlaylist(tabId, playlistId, pickerVideoId, expectedFingerprint) {
+async function readPlaylist(tabId, playlistId, pickerVideoId, expectedFingerprint, allVideos) {
   // Retry incomplete browse snapshots only; mutations and identity errors never retry.
   let fingerprint = expectedFingerprint;
   let snapshot;
   for (const delay of [0, 250, 750]) {
     if (delay) await new Promise(resolve => setTimeout(resolve, delay));
     snapshot = await api(tabId, { type: 'read', playlistId,
-      ...(validVideo(pickerVideoId) ? { pickerVideoId } : {}) });
+      ...(validVideo(pickerVideoId) ? { pickerVideoId } : {}),
+      ...(typeof allVideos === 'boolean' ? { allVideos } : {}) });
     if (snapshot.playlistId !== playlistId) throw new Error('The playlist changed. Operation stopped.');
     if (!snapshot.fingerprint) throw new Error('Cannot identify the YouTube account.');
     if (fingerprint !== undefined && snapshot.fingerprint !== fingerprint) throw new Error('The YouTube account changed. Operation stopped.');
@@ -90,7 +94,7 @@ async function createPlaylist(tabId, job) {
   // Before anything else, the journal learns which playlist it is. It held nothing before this
   // operation, so the check before originals are removed asks for the first video as well.
   Object.assign(job, { targetId: made.playlistId, intent: null, phase: 'copying',
-    targetBefore: { playlistId: made.playlistId, title, complete: true, editable: true, fingerprint: job.fingerprint, items: [] } });
+    targetBefore: { playlistId: made.playlistId, title, allVideos: true, complete: true, editable: true, fingerprint: job.fingerprint, items: [] } });
   try { await save(job); } catch { throw new Error(`“${title}” was created with its first video, but the extension could not save that. Nothing else was saved and no originals were removed. Check your playlists before saving again.`); }
   // YouTube may need a moment before it shows a new playlist.
   for (const delay of [0, 500, 1000, 2000, 4000]) {
@@ -123,7 +127,7 @@ async function run(message) {
       if (job.fingerprint !== message.expectedFingerprint) return { updated: false };
       const before = [job.removalBefore, job.sourceBefore, job.targetBefore].find(snapshot => snapshot?.playlistId === message.playlistId);
       if (!before) return { updated: false };
-      const after = await read(message.tabId, message.playlistId, job.items?.[0]?.videoId, job.fingerprint, timings);
+      const after = await read(message.tabId, message.playlistId, job.items?.[0]?.videoId, job.fingerprint, timings, 'load', Boolean(before.allVideos));
       const results = await measure(timings, 'view', () => chrome.scripting.executeScript({ target: { tabId: message.tabId }, world: 'MAIN', func: youtubeRefresh, args: [{ before, after }] }));
       return { updated: results[0]?.result?.updated === true, snapshot: after };
     } finally { busy = false; await recordTimings(timings, 'view', 'checked'); }
@@ -208,7 +212,7 @@ async function run(message) {
       if (message.jobId && message.jobId !== activeJob.id) throw new Error('The saved operation changed.');
       if (activeJob.removed?.length || ['remove', 'remove_batch'].includes(activeJob.intent?.kind)) throw new Error('Removal already started. Review the saved operation.');
       if (activeJob.created && !activeJob.targetId) throw new Error(unconfirmed(activeJob.created.title));
-      const destination = await read(message.tabId, activeJob.targetId, activeJob.items[0]?.videoId, activeJob.fingerprint, timings);
+      const destination = await read(message.tabId, activeJob.targetId, activeJob.items[0]?.videoId, activeJob.fingerprint, timings, 'load', Boolean(activeJob.targetBefore.allVideos));
       assertCopied(activeJob, destination);
       const actual = counts(destination.items), baseline = counts(activeJob.targetBefore.items), added = addedCounts(activeJob);
       if (Object.entries(added).some(([id, count]) => (actual[id] || 0) !== (baseline[id] || 0) + count)) throw new Error('Conflicting destination counts. Review the saved operation.');
@@ -226,8 +230,8 @@ async function run(message) {
       if (activeJob?.phase !== 'ready_to_remove' || activeJob.kind !== 'move' || message.jobId !== activeJob.id) throw new Error('There is no verified move to finish.');
       job = activeJob; job.timings = timings; job.stopRequested = false;
       const [source, destination] = await Promise.all([
-        read(message.tabId, job.sourceId, job.items[0]?.videoId, job.fingerprint, timings),
-        read(message.tabId, job.targetId, job.items[0]?.videoId, job.fingerprint, timings),
+        read(message.tabId, job.sourceId, job.items[0]?.videoId, job.fingerprint, timings, 'load', Boolean(job.sourceBefore.allVideos)),
+        read(message.tabId, job.targetId, job.items[0]?.videoId, job.fingerprint, timings, 'load', Boolean(job.targetBefore.allVideos)),
       ]);
       assertAccount(source, job.fingerprint);
       assertCopied(job, destination);
@@ -253,7 +257,7 @@ async function run(message) {
       if (message.expectedFingerprint !== last.fingerprint) throw new Error('The YouTube account changed. Operation stopped.');
       const [sort] = await hydrateJobs(chrome.storage.local, [last], ['sourceBefore']);
       if (!Array.isArray(sort.sourceBefore?.items)) throw new Error('A saved operation backup is missing. No changes were made.');
-      const source = await read(message.tabId, last.sourceId, undefined, last.fingerprint, timings);
+      const source = await read(message.tabId, last.sourceId, undefined, last.fingerprint, timings, 'load', Boolean(sort.sourceBefore.allVideos));
       assertAccount(source, last.fingerprint);
       if (!source.editable) throw new Error('The source playlist is not editable.');
       if (!source.canReorder) throw new Error('YouTube does not allow this playlist to be reordered.');
@@ -284,7 +288,7 @@ async function run(message) {
       if (!Array.isArray(removal.sourceBefore?.items)) throw new Error('A saved operation backup is missing. No changes were made.');
       if (!undoable(removal)) refuse('none of the videos of that delete can be added again.');
       const { back, kept, unavailable, repeats } = restorePlan(removal);
-      const current = await read(message.tabId, last.sourceId, back[0].videoId, last.fingerprint, timings);
+      const current = await read(message.tabId, last.sourceId, back[0].videoId, last.fingerprint, timings, 'load', Boolean(removal.sourceBefore.allVideos));
       assertAccount(current, last.fingerprint);
       if (!current.editable) refuse('YouTube does not allow this playlist to be edited.');
       if (!sameEntries(current.items, kept)) refuse('this playlist changed after the delete. The videos and the backup stay in the history.');
@@ -357,13 +361,13 @@ async function run(message) {
         // releasing the operation lock, even if one fails its account checks.
         const results = await Promise.allSettled([
           read(message.tabId, sourceId, undefined, message.expectedFingerprint, timings),
-          read(message.tabId, message.targetId, message.pickerVideoId, message.expectedFingerprint, timings)
+          read(message.tabId, message.targetId, message.pickerVideoId, message.expectedFingerprint, timings, 'load', true)
         ]);
         const failure = results.find(result => result.status === 'rejected');
         if (failure) throw failure.reason;
         [source, prefetchedTarget] = results.map(result => /** @type {PromiseFulfilledResult<any>} */ (result).value);
       } else {
-        source = await read(message.tabId, sourceId, undefined, pasted ? queue.fingerprint : message.expectedFingerprint, timings);
+        source = await read(message.tabId, sourceId, undefined, pasted ? queue.fingerprint : message.expectedFingerprint, timings, 'load', pasted ? Boolean(queue.sourceBefore?.allVideos) : undefined);
       }
       assertAccount(source, pasted ? queue.fingerprint : message.expectedFingerprint);
       fingerprint = source.fingerprint;
@@ -400,7 +404,7 @@ async function run(message) {
         await createPlaylist(message.tabId, job);
       } else {
         if (!validPlaylist(message.targetId) || message.targetId === sourceId) throw new Error('Choose a different destination playlist.');
-        const target = prefetchedTarget || await read(message.tabId, message.targetId, items[0]?.videoId, fingerprint, timings);
+        const target = prefetchedTarget || await read(message.tabId, message.targetId, items[0]?.videoId, fingerprint, timings, 'load', true);
         assertAccount(target, fingerprint);
         if (!target.editable) throw new Error('The destination playlist is not editable.');
         job.targetId = message.targetId;
@@ -478,7 +482,10 @@ function makeIO(tabId, job, sending = () => {}) {
       if (running?.stopRequested) throw Object.assign(new Error('Stopped after the last verified batch. Completed changes are saved.'), { code: 'STOPPED' });
     },
     wait: ms => measure(job.timings, 'verification_wait', () => new Promise(resolve => setTimeout(resolve, ms))),
-    read: playlistId => read(tabId, playlistId, job.items[0]?.videoId, job.fingerprint, job.timings, 'verification'),
+    read: playlistId => {
+      const backup = [job.sourceBefore, job.targetBefore].find(snapshot => snapshot?.playlistId === playlistId);
+      return read(tabId, playlistId, job.items[0]?.videoId, job.fingerprint, job.timings, 'verification', backup ? Boolean(backup.allVideos) : true);
+    },
     edit: (playlistId, action) => { sending(); return api(tabId, { type: 'edit', playlistId, action, expectedFingerprint: job.fingerprint }, job.timings); },
     editBatch: (playlistId, actions) => { sending(); return api(tabId, { type: 'edit', playlistId, actions, expectedFingerprint: job.fingerprint }, job.timings); },
     save,

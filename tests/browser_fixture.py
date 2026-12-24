@@ -1027,6 +1027,12 @@ class BrowserFixture(unittest.TestCase):
         self.assertEqual(page.locator('.yt-multiselect-checkbox').count(), 0)
         self.assertEqual(page.locator('#yt-multiselect-spacer').count(), 0)
         self.assertEqual(page.locator('ytd-playlist-video-renderer[draggable=true]').count(), 5)
+    def test_page_redraw_rereads_and_drops_videos_it_no_longer_lists(self):
+        page = self.open_page()
+        for row in (0, 1): page.locator('.yt-multiselect-checkbox').nth(row).press('Space')
+        # As "Hide unavailable videos" does: same address, one video fewer, navigation finishes.
+        page.evaluate('fixtureItems.splice(0, 1); document.querySelector("ytd-playlist-video-renderer").remove(); document.dispatchEvent(new Event("yt-navigate-finish"))')
+        expect(page.locator('.count')).to_have_text('1 / 4 selected')
     def test_canceled_and_failed_actions_keep_selection_for_retry(self):
         page = self.open_page()
         page.locator('ytd-playlist-video-renderer').first.click()

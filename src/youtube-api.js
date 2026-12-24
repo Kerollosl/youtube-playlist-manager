@@ -25,7 +25,7 @@ export async function youtubeCommand(command) {
     const occurrenceId = value => typeof value === 'string' && value.length > 0
       && value.length <= 2048 && !/[\u0000-\u0020\u007f]/.test(value);
     const commandSchemas = {
-      read: ['type', 'playlistId', 'pickerVideoId'], edit: ['type', 'playlistId', 'action', 'actions', 'expectedFingerprint'],
+      read: ['type', 'playlistId', 'pickerVideoId', 'allVideos'], edit: ['type', 'playlistId', 'action', 'actions', 'expectedFingerprint'],
       playlists: ['type', 'videoId'], library: ['type', 'maxPages'], peek: ['type', 'playlistId', 'limit'], account: ['type'], create: ['type', 'title', 'videoIds', 'expectedFingerprint']
     };
     if (!Object.hasOwn(commandSchemas, command?.type) || !ownKeys(command, commandSchemas[command.type])) {
@@ -40,6 +40,9 @@ export async function youtubeCommand(command) {
     }
     if (command.type === 'read' && command.pickerVideoId !== undefined && !videoId(command.pickerVideoId)) {
       throw new Error('Invalid playlist picker video ID.');
+    }
+    if (command.type === 'read' && command.allVideos !== undefined && typeof command.allVideos !== 'boolean') {
+      throw new Error('Invalid playlist command.');
     }
     if (command.type === 'edit') {
       const actions = command.actions || (command.action ? [command.action] : []);
@@ -291,7 +294,13 @@ export async function youtubeCommand(command) {
       return { ok: true, playlists, fingerprint };
     }
 
-    const data = await request('browse', { browseId: `VL${command.playlistId}` });
+    // YouTube leaves some videos out of a playlist until "Show unavailable videos" is on, and numbers
+    // the rest without them. The read has to match what the page shows. The caller may say which view
+    // it means; otherwise the page does: its menu then offers to hide them again (`wgYCCAE`).
+    const allVideos = command.allVideos ?? [...document.querySelectorAll?.('ytd-browse[page-subtype="playlist"]') || []]
+      .some((/** @type {any} */ page) => containers([page.data?.header, page.data?.sidebar], 'browseEndpoint')
+        .some(endpoint => endpoint?.browseId === `VL${command.playlistId}` && String(endpoint.params).startsWith('wgYCCAE')));
+    const data = await request('browse', { browseId: `VL${command.playlistId}`, ...(allVideos ? { params: 'wgYCCAA=' } : {}) });
     const lists = containers(data.contents, 'playlistVideoListRenderer');
     const header = data.header?.playlistHeaderRenderer;
     const modernActions = data.header?.pageHeaderRenderer?.content?.pageHeaderViewModel?.actions;
@@ -346,7 +355,7 @@ export async function youtubeCommand(command) {
     const warnings = [];
     const result = { ok: true, playlistId: command.playlistId, fingerprint, items: /** @type {any[]} */ ([]),
       title: data.metadata?.playlistMetadataRenderer?.title || text(header?.title) || command.playlistId,
-      complete: false, editable: false, canReorder: false, noVideos: false, warnings,
+      complete: false, editable: false, canReorder: false, noVideos: false, allVideos, warnings,
       diagnostics: {
         listCount: lists.length,
         listKeys: lists.map(list => Object.keys(list || {})),

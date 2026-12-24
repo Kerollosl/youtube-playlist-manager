@@ -702,3 +702,20 @@ test('a change says whether YouTube certainly refused it or the outcome is unkno
   // A read has no such field.
   assert.deepEqual(Object.keys(await page([http(403)]).injected({ type: 'read', playlistId: 'PLtest' })).sort(), ['error', 'ok']);
 });
+
+test('a read follows the page\'s "Show unavailable videos" view, unless the caller names one', async () => {
+  const offers = (params, playlistId = 'PLtest') => () => [{ data: { header: { menu: [{ browseEndpoint: { browseId: `VL${playlistId}`, params } }] } } }];
+  for (const [name, shown, command, expected] of [
+    ['hidden on the page', offers('wgYCCAA%3D'), {}, false],
+    ['shown on the page', offers('wgYCCAE%3D'), {}, true],
+    ['another playlist on screen', offers('wgYCCAE%3D', 'PLother'), {}, false],
+    ['caller asks for all', offers('wgYCCAA%3D'), { allVideos: true }, true],
+    ['caller asks for the hidden view', offers('wgYCCAE%3D'), { allVideos: false }, false]
+  ]) {
+    const { run, calls, document } = page([initial([row('one')])]);
+    document.querySelectorAll = shown;
+    const result = await run({ type: 'read', playlistId: 'PLtest', ...command });
+    assert.equal(result.allVideos, expected, name);
+    assert.equal(calls[0].body.params, expected ? 'wgYCCAA=' : undefined, name);
+  }
+});

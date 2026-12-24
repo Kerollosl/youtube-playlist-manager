@@ -659,14 +659,16 @@
     rowBoxes.get(row)?.remove(); rowBoxes.delete(row);
   }
   function syncRows() { scan(); }
-  async function readPlaylist() {
+  // `redrawn`: the page redrew this playlist, so videos it no longer lists drop out of the selection.
+  let readStale = false;
+  async function readPlaylist(redrawn = false) {
     const id = playlistId(), capturedScope = scope, revision = noticeRevision;
     if (needsReload) { refreshNotice('Refresh YouTube to update this playlist before another change.'); return; }
-    if (!id || readPending) return;
+    if (!id || readPending) { readStale ||= redrawn && Boolean(id); return; }
     readPending = true; update();
-    try { const result = await send('READ', { playlistId: id, pickerVideoId: loadedRows().map(entry => entry.item).find(validVideo)?.videoId }); if (!enabled || navigationScope() !== capturedScope) return; setSnapshot(result); reconcileSnapshot(); scan(); if (!result.complete && revision === noticeRevision && !working) notice('Playlist editing is unavailable.', 'Details', () => messageDialog('Playlist editing is unavailable', (result.warnings || []).join('\n') || 'The complete playlist could not be verified. Copy links remains available.'), true); }
+    try { const result = await send('READ', { playlistId: id, pickerVideoId: loadedRows().map(entry => entry.item).find(validVideo)?.videoId }); if (!enabled || navigationScope() !== capturedScope) return; setSnapshot(result); if (redrawn && result.complete) for (const [key, item] of selected) { if (item.setVideoId && !byOccurrence.has(item.setVideoId)) selected.delete(key); } reconcileSnapshot(); scan(); if (!result.complete && revision === noticeRevision && !working) notice('Playlist editing is unavailable.', 'Details', () => messageDialog('Playlist editing is unavailable', (result.warnings || []).join('\n') || 'The complete playlist could not be verified. Copy links remains available.'), true); }
     catch (error) { if (enabled && navigationScope() === capturedScope && revision === noticeRevision && !working) report(error); }
-    finally { readPending = false; update(); if (enabled && scope !== capturedScope && playlistId()) readPlaylist(); }
+    finally { readPending = false; update(); const again = readStale; readStale = false; if (enabled && playlistId() && (again || scope !== capturedScope)) readPlaylist(again); }
   }
   function toggle(value) { enabled = value; bar.hidden = !value; observeTargets(); if (!value) { selected.clear(); lastAnchor = null; clearDrag(); showMenu(false); closeDialog(); closePanel(); notice(''); setSnapshot(null); } scan(); if (value) { maybeIntroduce(); refreshStatus(); if (!snapshot) readPlaylist(); } }
   // The whole playlist when the page is in step with the read; otherwise the rows shown, so every selected video is visibly checked.
@@ -1383,7 +1385,8 @@
     for (const node of found.length ? found : [document.body || document.documentElement]) pageObserver.observe(node, { childList: true, subtree: true });
   }
   observeTargets();
-  document.addEventListener('yt-navigate-finish', () => { closeFlyout(false); observeTargets(); closeDialog(); scan(); });
+  // Finishing on the same playlist means YouTube redrew it, as "Show unavailable videos" does.
+  document.addEventListener('yt-navigate-finish', () => { const same = scope === navigationScope(); closeFlyout(false); observeTargets(); closeDialog(); scan(); if (same && enabled && snapshot && !working) readPlaylist(true); });
   chrome.runtime.onMessage?.addListener(message => { if (message.type === 'TOGGLE') toggle(!enabled); });
   chrome.storage?.onChanged?.addListener((changes, area) => {
     if (area !== 'local') return;

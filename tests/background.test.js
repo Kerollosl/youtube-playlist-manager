@@ -1598,3 +1598,20 @@ test('a new playlist that opens without its first video is not reported as saved
     assert.equal((await send({ type: 'CHECK_OPERATION', jobId: result.jobId })).ok, false); assert.equal(playlists.WL.items.length, 2);
   }
 });
+
+test('an operation keeps the view its source was read in and reads the destination whole', async () => {
+  for (const shown of [true, false]) {
+    reset();
+    readResult = command => ({ ok: true, ...clone(playlists[command.playlistId]), fingerprint: fingerprints, allVideos: command.allVideos ?? shown });
+    const result = await send({ type: 'TRANSFER', playlistId: 'WL', keys: ['one'], expectedFingerprint: fingerprints, targetId: 'PLtarget', pickerVideoId: item.videoId });
+    assert.equal(result.ok, true, result.error);
+    const [first, ...later] = reads.filter(command => command.playlistId === 'WL');
+    assert.equal(first.allVideos, undefined, 'the first read follows the page');
+    assert.ok(later.every(command => command.allVideos === shown));
+    const destination = reads.filter(command => command.playlistId === 'PLtarget');
+    assert.ok(destination.length && destination.every(command => command.allVideos === true));
+    reads.length = 0;
+    assert.equal((await send({ type: 'REMOVE', playlistId: 'PLtarget', keys: [playlists.PLtarget.items[0].setVideoId], expectedFingerprint: fingerprints })).ok, true);
+    assert.ok(reads.length > 1 && reads.slice(1).every(command => command.allVideos === shown));
+  }
+});
