@@ -2,9 +2,9 @@ import { sendToNotebookLM } from './notebooklm.js';
 import { runWatchLaterSync, watchLaterStatus } from './watch-later-worker.js';
 import { youtubeCommand } from './youtube-api.js';
 import { youtubeRefresh } from './youtube-view.js';
-import { saveJob, archiveJob, hydrateJobs, clearHistory, undoable, STORAGE_FULL } from './job-store.js';
+import { saveJob, archiveJob, hydrateJobs, discardJob, clearHistory, undoable, STORAGE_FULL } from './job-store.js';
 import { measure, newTimings } from './timings.js';
-import { assertAccount, exactItems, copyItems, addedCounts, removeItems, assertCopied, counts, reorderPlan, sortPlan, orderPlan, reorderItems, assertPickBasis } from './operations.js';
+import { assertAccount, exactItems, copyItems, addedCounts, removeItems, assertCopied, counts, reorderPlan, sortPlan, orderPlan, reorderItems, assertPickBasis, restorePlan, restoreItems, restoredEntries, restoredOrder, sameEntries } from './operations.js';
 
 let busy = false;
 /** @type {{ jobId: string | null, stopRequested: boolean } | null} */
@@ -48,7 +48,7 @@ async function api(tabId, command, timings) {
   }
   const results = await measure(timings, 'edit', () => chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: youtubeCommand, args: [command] }));
   const result = results[0]?.result;
-  if (!result?.ok) throw new Error(result?.error || 'YouTube returned no usable result.');
+  if (!result?.ok) throw Object.assign(new Error(result?.error || 'YouTube returned no usable result.'), { refused: result?.refused === true });
   return result;
 }
 
@@ -62,7 +62,7 @@ async function save(job) {
 async function archive(job) {
   const { queue } = /** @type {Record<string, any>} */ (await chrome.storage.local.get('queue'));
   const clearCut = job.phase === 'completed' && job.kind === 'move' && queue?.kind === 'move' && queue.sourceId === job.sourceId && JSON.stringify(queue.items.map(item => item.setVideoId)) === JSON.stringify(job.items.map(item => item.setVideoId));
-  await measure(job.timings, 'storage', () => archiveJob(chrome.storage.local, job, clearCut));
+  return measure(job.timings, 'storage', () => archiveJob(chrome.storage.local, job, clearCut));
 }
 
 async function run(message) {
@@ -103,7 +103,7 @@ async function run(message) {
   if (message.type === 'PLAYLISTS') return api(message.tabId, { type: 'playlists', videoId: message.videoId || await savedProbe() });
   if (message.type === 'STATUS') {
     if (message.detailed) {
-      const stored = /** @type {Record<string, any>} */ (await chrome.storage.local.get(['activeJob', 'history', 'queue']));
+      const stored = /** @type {Record<string, any>} */ (await chrome.storage.local.get(['activeJob', 'history', 'queue', 'undoSort']));
       const [activeJob, ...history] = await hydrateJobs(chrome.storage.local, [stored.activeJob, ...(stored.history || [])]);
       return { ...stored, activeJob, history, busy };
     }
@@ -208,7 +208,7 @@ async function run(message) {
       // else: the job is an ordinary reorder planned from a fresh read of the playlist.
       const { history = [] } = /** @type {Record<string, any>} */ (await chrome.storage.local.get('history'));
       const last = history[0];
-      if (!message.jobId || last?.id !== message.jobId || !undoable(last)) throw new Error('Only the most recent sort can be undone, and something else has run since.');
+      if (!message.jobId || last?.id !== message.jobId || last.kind !== 'sort' || !undoable(last)) throw new Error('Only the most recent sort can be undone, and something else has run since.');
       if (last.sourceId !== message.playlistId) throw new Error('Open the sorted playlist to undo its sort.');
       if (message.expectedFingerprint !== last.fingerprint) throw new Error('The YouTube account changed. Operation stopped.');
       const [sort] = await hydrateJobs(chrome.storage.local, [last], ['sourceBefore']);
@@ -227,6 +227,57 @@ async function run(message) {
       running.jobId = job.id;
       await save(job);
       await reorderItems(job, plan, makeIO(message.tabId, job));
+      job.phase = 'completed';
+      await archive(job);
+      return { job };
+    }
+    if (message.type === 'UNDO_DELETE') {
+      // Only adds and reorders, never removes. The delete's backup says what was there; nothing is
+      // sent unless a fresh read shows exactly that playlist without the deleted entries.
+      const refuse = text => { throw new Error(`Nothing was put back: ${text}`); };
+      const { history = [] } = /** @type {Record<string, any>} */ (await chrome.storage.local.get('history'));
+      const last = history[0];
+      if (!message.jobId || last?.id !== message.jobId || last.kind !== 'remove') refuse('only the most recent delete can be undone, and something else has run since.');
+      if (last.sourceId !== message.playlistId) refuse('open the playlist the videos were deleted from.');
+      if (message.expectedFingerprint !== last.fingerprint) refuse('the YouTube account changed.');
+      const [removal] = await hydrateJobs(chrome.storage.local, [last], ['sourceBefore']);
+      if (!Array.isArray(removal.sourceBefore?.items)) throw new Error('A saved operation backup is missing. No changes were made.');
+      if (!undoable(removal)) refuse('none of the videos of that delete can be added again.');
+      const { back, kept, unavailable, repeats } = restorePlan(removal);
+      const current = await read(message.tabId, last.sourceId, back[0].videoId, last.fingerprint, timings);
+      assertAccount(current, last.fingerprint);
+      if (!current.editable) refuse('YouTube does not allow this playlist to be edited.');
+      if (!sameEntries(current.items, kept)) refuse('this playlist changed after the delete. The videos and the backup stay in the history.');
+      // `step` outlives a stop, when `phase` no longer says what the undo was doing.
+      job = { id: crypto.randomUUID(), kind: 'restore', restores: last.id, sourceId: last.sourceId, targetId: last.sourceId, fingerprint: current.fingerprint, targetBefore: current, items: structuredClone(back), copied: [], missing: [], removed: [], deleted: removal.removed.length, unavailable, repeats, intent: null, step: 'add', phase: 'copying', createdAt: Date.now(), timings };
+      running.jobId = job.id;
+      try { await save(job); } catch (error) {
+        if (storageFull(error)) refuse('the extension’s storage is full. Clearing the history would also delete the backup this undo needs, so download that backup first.');
+        throw error;
+      }
+      const io = makeIO(message.tabId, job), after = await restoreItems(job, io), entries = restoredEntries(job, after);
+      // An add that YouTube showed late counts: the last read decides, not the first impression.
+      if (job.copied.some(id => !entries.has(job.items.find(item => item.setVideoId === id).videoId))) throw new Error('The playlist changed while videos were being put back. Stopped; nothing was removed.');
+      job.copied = job.items.filter(item => entries.has(item.videoId)).map(item => item.setVideoId);
+      job.missing = job.items.filter(item => !entries.has(item.videoId)).map(item => item.setVideoId);
+      if (!entries.size && !job.unseen) {
+        // Every request was refused and the last read shows the playlist as the delete left it, so
+        // the delete can still be undone.
+        await discardJob(chrome.storage.local, job);
+        refuse(`YouTube did not add ${back.length === 1 ? 'the video' : `any of the ${back.length} videos`}. ${back.length === 1 ? 'It' : 'They'} may be private or deleted now.`);
+      }
+      const plan = orderPlan(after, restoredOrder(removal.sourceBefore, job, entries));
+      job.inPlace = !plan.actions.length || after.canReorder === true;
+      if (plan.actions.length && job.inPlace) {
+        // The second journal entry: every video is back, only positions are left.
+        Object.assign(job, { sourceBefore: after, step: 'order', phase: 'reordering' });
+        try { await save(job); } catch (error) {
+          // It did not fit, so no move was sent. Leave a record that fits and still says "add".
+          delete job.sourceBefore; Object.assign(job, { step: 'add', inPlace: false });
+          throw error;
+        }
+        await reorderItems(job, plan, io);
+      }
       job.phase = 'completed';
       await archive(job);
       return { job };
@@ -301,7 +352,7 @@ async function run(message) {
       await save(job);
       await removeItems(job, makeIO(message.tabId, job));
       job.phase = 'completed';
-      await archive(job);
+      return { job, undo: await archive(job) };
     } else if (kind === 'reorder') {
       job.phase = 'reordering';
       await save(job);
@@ -388,7 +439,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     return true;
   }
   // Sender identity determines the tab; webpage data cannot redirect an operation.
-  const allowed = ['STOP', 'PERFORMANCE', 'SYNC_VIEW', 'READ', 'PLAYLISTS', 'PEEK', 'PLAYLIST_PEEK', 'STATUS', 'QUEUE', 'QUEUE_LINKS', 'DISMISS', 'CLEAR_HISTORY', 'FINISH_MOVE', 'CHECK_OPERATION', 'PASTE', 'TRANSFER', 'REMOVE', 'SORT', 'UNDO_SORT', 'REORDER'];
+  const allowed = ['STOP', 'PERFORMANCE', 'SYNC_VIEW', 'READ', 'PLAYLISTS', 'PEEK', 'PLAYLIST_PEEK', 'STATUS', 'QUEUE', 'QUEUE_LINKS', 'DISMISS', 'CLEAR_HISTORY', 'FINISH_MOVE', 'CHECK_OPERATION', 'PASTE', 'TRANSFER', 'REMOVE', 'SORT', 'UNDO_SORT', 'UNDO_DELETE', 'REORDER'];
   if (!message || !allowed.includes(message.type)) { respond({ ok: false, error: 'Unsupported action.' }); return; }
   // Chrome reports a full extension store as a quota error; say what to do about it.
   const explain = error => storageFull(error) ? STORAGE_FULL : error.message;

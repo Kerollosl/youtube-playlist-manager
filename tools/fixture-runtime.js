@@ -16,7 +16,7 @@ const fixtureStorage = { history: [], queue: null };
 const storageListeners = [];
 // Like the real reader, a read gives each entry its present position, whatever the page still shows.
 const fixtureRead = () => fixtureItems.map((item, index) => ({ ...structuredClone(item), index }));
-let fixtureReads = 0;
+let fixtureReads = 0, fixtureRemoval = null;
 function setActiveJob(job) { fixtureStorage.activeJob = job; storageListeners.forEach(listener => listener({ activeJob: { newValue: job } }, 'local')); }
 // Like the worker, only the newest finished operation can be undone, and only a sort that moved something.
 let fixtureEarlierOrder = null;
@@ -43,7 +43,8 @@ window.chrome = {
       }
       if (message.type === 'PERFORMANCE') return { ok: true, entries: [{ kind: 'sort', phase: 'completed', startedAt: Date.now(), elapsedMs: 1200, stages: { load: { calls: 1, ms: 400 }, edit: { calls: 1, ms: 200 }, verification: { calls: 1, ms: 300 }, storage: { calls: 3, ms: 12 } } }] };
       if (message.type === 'SYNC_VIEW') {
-        if (url.searchParams.get('scenario') === 'view-fallback') return { ok: true, updated: false };
+        // Rows YouTube has not drawn yet cannot be updated in place.
+        if (url.searchParams.get('scenario') === 'view-fallback' || fixtureItems.some(item => item.setVideoId.startsWith('back-'))) return { ok: true, updated: false };
         renderRows();
         return { ok: true, updated: true, snapshot: { complete: true, playlistId: 'WL', fingerprint: 'demo', editable: true, canReorder: true, items: fixtureRead() } };
       }
@@ -89,9 +90,27 @@ window.chrome = {
           const { assertPickBasis } = await import('../src/operations.js');
           try { assertPickBasis(message.basis, fixtureRead().filter(item => keys.has(item.setVideoId)), { items: fixtureRead() }); } catch (error) { return { ok: false, error: error.message }; }
         }
+        // What can be undone is decided by the extension's own code, from the backup of the delete.
+        const { undoable } = await import('../src/job-store.js');
+        fixtureRemoval = { id: 'fixture-job', kind: 'remove', sourceId: 'WL', removed: [...keys], intent: null, sourceBefore: { canReorder: url.searchParams.get('scenario') !== 'no-reorder', items: fixtureRead() } };
         fixtureItems.splice(0, fixtureItems.length, ...fixtureItems.filter(item => !keys.has(item.setVideoId)));
+        const undo = undoable(fixtureRemoval);
+        setUndo(undo);
+        return { ok: true, undo, job: { id: 'fixture-job', fingerprint: 'demo', kind: 'remove', phase: 'completed', sourceId: 'WL' } };
+      }
+      if (message.type === 'UNDO_DELETE') {
+        window.fixtureUndoRequest = structuredClone(message);
+        if (window.fixtureUndoAnswer) return window.fixtureUndoAnswer;
+        const { restorePlan } = await import('../src/operations.js');
+        const { back } = restorePlan(fixtureRemoval), job = { id: 'fixture-undo', fingerprint: 'demo', kind: 'restore', restores: message.jobId, step: 'add', phase: 'copying', sourceId: 'WL', targetId: 'WL', items: back, itemCount: back.length, copied: [], missing: [], inPlace: fixtureRemoval.sourceBefore.canReorder, createdAt: Date.now() };
+        if (url.searchParams.get('scenario') === 'stop') { const stopped = await fixtureWaitingJob(job); if (stopped) return { ok: true, stopped: true, job: stopped }; }
+        // The returned entries are new ones, as on YouTube.
+        const returned = new Map(back.map(item => [item.setVideoId, { ...item, setVideoId: `back-${item.setVideoId}` }]));
+        const kept = new Map(fixtureItems.map(item => [item.setVideoId, item]));
+        const next = job.inPlace ? fixtureRemoval.sourceBefore.items.flatMap(item => kept.get(item.setVideoId) || returned.get(item.setVideoId) || []) : [...fixtureItems, ...returned.values()];
+        fixtureItems.splice(0, fixtureItems.length, ...next);
         setUndo(null);
-        return { ok: true, job: { id: 'fixture-job', fingerprint: 'demo', kind: 'remove', phase: 'completed', sourceId: 'WL' } };
+        return { ok: true, job: { ...job, phase: 'completed', copied: back.map(item => item.setVideoId) } };
       }
       if (message.type === 'SORT') {
         window.fixtureSortRequest = structuredClone(message);

@@ -1,3 +1,4 @@
+import { restorePlan } from './operations.js';
 // Immutable payloads are written once; checkpoints and history hold references.
 // A single storage.set commits new payloads and their record before any edit.
 const fields = ['sourceBefore', 'targetBefore', 'removalBefore', 'items', 'desiredIds'];
@@ -53,9 +54,17 @@ async function recordBytes(storage, record, writes) {
   const values = await storage.get(saved);
   return total + saved.reduce((sum, key) => sum + key.length + size(values[key] ?? null), 0);
 }
-// Only the newest archived operation can be undone, and only a sort that set out to
-// move something. Stored beside history so routine status never loads the records.
-export const undoable = record => record?.kind === 'sort' && record.plannedMoves > 0 ? { jobId: record.id, playlistId: record.sourceId } : null;
+// Only the newest archived operation can be undone: a sort that set out to move something, or a
+// delete of which something can come back. A delete stopped between batches counts, for `removed`
+// then lists exactly what is gone; one that ended with a batch unaccounted for does not. Stored
+// beside history (as `undoSort`, with no `kind` for a sort) so routine status never loads the
+// records. For a delete it carries the numbers its dialog states, so it needs the job's backup.
+export function undoable(job) {
+  if (job?.kind === 'sort' && job.plannedMoves > 0) return { jobId: job.id, playlistId: job.sourceId };
+  if (job?.kind !== 'remove' || !job.removed?.length || job.intent || !Array.isArray(job.sourceBefore?.items)) return null;
+  const { back, unavailable, repeats } = restorePlan(job);
+  return back.length ? { jobId: job.id, playlistId: job.sourceId, kind: 'remove', removed: job.removed.length, back: back.length, unavailable, repeats, canReorder: job.sourceBefore.canReorder === true } : null;
+}
 export async function archiveJob(storage, job, clearCut) {
   const { history = [], queue } = await storage.get(['history', 'queue']);
   const { record, writes, refs } = packJob(job);
@@ -69,12 +78,21 @@ export async function archiveJob(storage, job, clearCut) {
     while (kept < next.length && total + sizes[kept] <= HISTORY_BYTES) total += sizes[kept++];
     next = next.slice(0, kept);
   } catch {}
-  await storage.set({ ...writes, history: next, historyCount: next.length, undoSort: undoable(record), activeJob: null, ...(clearCut ? { queue: null } : {}) });
+  const undo = undoable(job);
+  await storage.set({ ...writes, history: next, historyCount: next.length, undoSort: undo, activeJob: null, ...(clearCut ? { queue: null } : {}) });
   job.payloadRefs = refs;
   const retained = new Set([...next, ...(!clearCut && queue ? [queue] : [])].flatMap(entry => Object.values(entry.payloadRefs || {})));
   const expired = [...new Set(history.flatMap(entry => Object.values(entry.payloadRefs || {})))].filter(key => !retained.has(key));
   // Cleanup is after the durable commit. A cleanup failure cannot undo success.
   if (expired.length && storage.remove) { try { await storage.remove(expired); } catch {} }
+  return undo;
+}
+// Forgets an operation that YouTube certainly did not carry out in any part. Nothing changed, so it
+// leaves no record, and the operation before it stays the latest one (and stays undoable).
+export async function discardJob(storage, job) {
+  await storage.set({ activeJob: null });
+  const keys = Object.values(job.payloadRefs || {});
+  if (keys.length && storage.remove) { try { await storage.remove(keys); } catch {} }
 }
 // Deletes every archived operation and its backups. The active operation and the
 // saved selection keep theirs. Backups that no record refers to are swept as well.

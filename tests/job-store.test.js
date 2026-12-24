@@ -151,3 +151,20 @@ test('the undo offer is written with the archive it belongs to and follows the n
   await store.clearHistory(storage);
   assert.equal(storage.data.undoSort, null);
 });
+test('the offer for a delete carries its numbers, and only a delete with nothing unaccounted for has one', async () => {
+  const entry = (id, videoId, extra = {}) => ({ setVideoId: id, videoId, ...extra });
+  const items = [entry('a', 'aaaaaaaaaaa'), entry('b', 'bbbbbbbbbbb'), entry('c', 'aaaaaaaaaaa'), entry('d', 'ddddddddddd', { playable: false })];
+  const removal = extra => ({ id: 'del', kind: 'remove', sourceId: 'WL', items: items.slice(1), removed: ['b', 'c', 'd'], intent: null, phase: 'completed', sourceBefore: { playlistId: 'WL', canReorder: true, items }, ...extra });
+  const storage = memory(), offer = { jobId: 'del', playlistId: 'WL', kind: 'remove', removed: 3, back: 1, unavailable: 1, repeats: 1, canReorder: true };
+  assert.deepEqual(await archiveJob(storage, removal()), offer); assert.deepEqual(storage.writes.at(-1).undoSort, offer);
+  // Stopped between batches: `removed` is exactly what is gone. With a batch still open it is not.
+  assert.equal(store.undoable(removal({ phase: 'stopped', removed: ['b'] })).removed, 1);
+  for (const extra of [{ intent: { kind: 'remove_batch' } }, { removed: [] }, { removed: ['c', 'd'] }, { kind: 'move' }, { kind: 'restore' }, { sourceBefore: { playlistId: 'WL' } }]) assert.equal(store.undoable(removal(extra)), null);
+});
+test('discarding an operation removes its record and backups and leaves the one before it undoable', async () => {
+  const storage = memory(), sort = { ...job('sort-1'), kind: 'sort', sourceId: 'WL', plannedMoves: 3, phase: 'completed' }, next = job('next');
+  await archiveJob(storage, sort); await saveJob(storage, next);
+  await store.discardJob(storage, next);
+  assert.equal(storage.data.activeJob, null); assert.deepEqual(storage.data.undoSort, { jobId: 'sort-1', playlistId: 'WL' });
+  assert.equal(storage.data.history.length, 1); assert.ok(payloadKeys(storage).every(key => key.startsWith('job-payload:sort-1:')));
+});

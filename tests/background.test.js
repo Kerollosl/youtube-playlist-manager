@@ -1010,3 +1010,264 @@ test('a full extension store stops the operation before any edit and says how to
     assert.equal(playlists.WL.items.length, 1);
   } finally { chrome.storage.local.set = original; }
 });
+
+// Waits (request spacing, verification delays) pass at once; their order is unchanged.
+async function quickly(work) {
+  const real = globalThis.setTimeout;
+  globalThis.setTimeout = /** @type {any} */ ((fn, _ms, ...args) => real(fn, 0, ...args));
+  try { return await work(); } finally { globalThis.setTimeout = real; }
+}
+// Undo last delete. `deleted()` removes entries by index from a playlist of `count` videos.
+async function deleted(indexes, { count = 6, change = () => {} } = {}) {
+  reset(); playlists.WL.items = titled(count); change(playlists.WL.items);
+  const before = clone(playlists.WL.items);
+  const result = await quickly(() => send({ type: 'REMOVE', playlistId: 'WL', keys: indexes.map(index => `entry-${index}`), expectedFingerprint: fingerprints }));
+  assert.equal(result.ok, true, result.error);
+  edits = []; mutationRequests = []; reads = [];
+  return { before, id: result.job.id, undo: result.undo };
+}
+const undoDelete = (id, extra = {}) => quickly(() => send({ type: 'UNDO_DELETE', playlistId: 'WL', jobId: id, expectedFingerprint: fingerprints, ...extra }));
+const videos = () => playlists.WL.items.map(entry => entry.videoId);
+// Runs `work` with `answer(command, original)` in YouTube's place for every edit.
+async function withEdits(answer, work) {
+  const original = chrome.scripting.executeScript;
+  chrome.scripting.executeScript = async input => input.args[0].type === 'edit' ? answer(input.args[0], () => original(input)) : original(input);
+  try { return await work(); } finally { chrome.scripting.executeScript = original; }
+}
+const kinds = () => edits.map(edit => edit.action.action);
+
+test('undo delete puts the videos back in their places with new entries, one journaled job in two steps', async () => {
+  const { before, id, undo } = await deleted([0, 2, 5]);
+  const offer = { jobId: id, playlistId: 'WL', kind: 'remove', removed: 3, back: 3, unavailable: 0, repeats: 0, canReorder: true };
+  assert.deepEqual(undo, offer); assert.deepEqual((await send({ type: 'STATUS' })).undoSort, offer);
+  const journal = [];
+  const result = await withEdits((command, pass) => { const { kind, step, phase, intent } = data.activeJob; journal.push([kind, step, phase, intent.kind, (command.actions || [command.action]).length]); return pass(); }, () => undoDelete(id));
+  assert.equal(result.ok, true, result.error);
+  assert.deepEqual(videos(), before.map(entry => entry.videoId));
+  // Kept entries are the same entries; the returned ones are new.
+  assert.deepEqual([1, 3, 4].map(index => order()[index]), ['entry-1', 'entry-3', 'entry-4']);
+  assert.ok([0, 2, 5].every(index => order()[index].startsWith('new-')));
+  // Every edit found its own step already journaled, and nothing was ever removed.
+  assert.deepEqual(journal, [...Array(3).fill(['restore', 'add', 'copying', 'add_batch', 1]), ['restore', 'order', 'reordering', 'reorder_batch', 2]]);
+  assert.deepEqual(kinds(), ['ACTION_ADD_VIDEO', 'ACTION_ADD_VIDEO', 'ACTION_ADD_VIDEO', 'ACTION_MOVE_VIDEO_AFTER', 'ACTION_MOVE_VIDEO_AFTER']);
+  assert.deepEqual([result.job.copied, result.job.missing, result.job.deleted, result.job.inPlace], [['entry-0', 'entry-2', 'entry-5'], [], 3, true]);
+  // There is no undo of an undo, and the same delete cannot be undone twice.
+  assert.equal(data.activeJob, null); assert.equal(data.undoSort, null); assert.equal(data.history[0].restores, id);
+  const sent = mutationRequests.length, again = await undoDelete(id);
+  assert.equal(again.ok, false); assert.match(again.error, /^Nothing was put back: only the most recent delete/); assert.equal(mutationRequests.length, sent);
+});
+test('undo delete brings back one copy, never one the playlist still has, and skips unavailable videos', async () => {
+  const { before, id, undo } = await deleted([0, 1, 2, 4, 5], { count: 7, change: items => {
+    items[1].videoId = items[3].videoId;      // another copy stays in the playlist
+    items[5].videoId = items[2].videoId;      // both copies are deleted: the first place counts
+    items[4].playable = false;
+  } });
+  assert.deepEqual([undo.removed, undo.back, undo.repeats, undo.unavailable], [5, 2, 2, 1]);
+  const result = await undoDelete(id);
+  assert.equal(result.ok, true, result.error);
+  assert.deepEqual(videos(), [0, 2, 3, 6].map(index => before[index].videoId));
+  assert.deepEqual(edits.filter(edit => edit.action.addedVideoId).map(edit => edit.action.addedVideoId), [before[0].videoId, before[2].videoId]);
+});
+for (const [name, indexes, change] of [
+  ['every deleted video still has a copy', [1], items => { items[1].videoId = items[0].videoId; }],
+  ['every deleted video was unavailable', [1, 2], items => { items[1].playable = items[2].playable = false; }]
+]) test(`a delete is not offered for undo when ${name}`, async () => {
+  const { id, undo } = await deleted(indexes, { change });
+  assert.equal(undo, null); assert.equal(data.undoSort, null);
+  const result = await undoDelete(id);
+  assert.equal(result.ok, false); assert.match(result.error, /^Nothing was put back: none of the videos/); untouched(1);
+});
+for (const [name, change] of [
+  ['added', () => playlists.WL.items.push({ ...item, videoId: 'zzzzzzzzzzz', setVideoId: 'entry-new' })],
+  ['put back by hand', () => playlists.WL.items.push({ ...item, videoId: 'v0000000002', setVideoId: 'entry-new' })],
+  ['removed', () => playlists.WL.items.pop()],
+  ['moved', () => playlists.WL.items.reverse()],
+  ['replaced', () => { playlists.WL.items[0].setVideoId = 'entry-other'; }]
+]) test(`undo delete refuses when a video was ${name} after the delete`, async () => {
+  const { id, undo } = await deleted([2]);
+  change(); const current = order();
+  const result = await undoDelete(id);
+  assert.equal(result.ok, false); assert.match(result.error, /^Nothing was put back: this playlist changed after the delete/);
+  assert.deepEqual(order(), current); untouched(1); assert.deepEqual(data.undoSort, undo);
+});
+test('undo delete checks the operation, the playlist, the account and that it may edit, before anything is sent', async () => {
+  const { id } = await deleted([2]);
+  for (const [extra, pattern] of [[{ jobId: undefined }, /most recent/], [{ jobId: 'other' }, /most recent/], [{ playlistId: 'PLtarget' }, /open the playlist/], [{ expectedFingerprint: 'account-b' }, /account changed/]]) {
+    const result = await undoDelete(id, extra);
+    assert.equal(result.ok, false); assert.match(result.error, pattern); assert.equal(reads.length, 0); untouched(1);
+  }
+  playlists.WL.editable = false;
+  assert.match((await undoDelete(id)).error, /does not allow this playlist to be edited/); untouched(1);
+  playlists.WL.editable = true;
+  playlists.WL.complete = false;
+  assert.match((await undoDelete(id)).error, /Could not fully read/); untouched(1);
+  playlists.WL.complete = true; fingerprints = 'account-b';
+  assert.match((await undoDelete(id, { expectedFingerprint: 'account-a' })).error, /account changed/); untouched(1);
+});
+test('each kind of undo takes only its own operation, and an offer saved by the version before still works', async () => {
+  const { id } = await deleted([2]);
+  assert.match((await undo(id)).error, /most recent sort/); untouched(1);
+  const { before, sortId } = await sorted(12);
+  // The stored offer of a sort has kept its shape, with no kind.
+  assert.deepEqual(data.undoSort, { jobId: sortId, playlistId: 'WL' });
+  assert.match((await undoDelete(sortId)).error, /most recent delete/); untouched(1);
+  assert.equal((await undo(sortId)).ok, true); assert.deepEqual(order(), before);
+});
+test('finishing a move offers no undo of its removal', async () => {
+  reset(); playlists.WL.items = titled(3);
+  const copied = await send({ type: 'TRANSFER', kind: 'move', playlistId: 'WL', keys: ['entry-1'], expectedFingerprint: fingerprints, targetId: 'PLtarget' });
+  const finished = await send({ type: 'FINISH_MOVE', jobId: copied.job.id });
+  assert.equal(finished.ok, true, finished.error); assert.equal(data.undoSort, null);
+  const sent = mutationRequests.length;
+  assert.match((await undoDelete(copied.job.id)).error, /most recent delete/); assert.equal(mutationRequests.length, sent);
+});
+test('where the playlist cannot be reordered the videos stay at the end, and the offer says so', async () => {
+  reset(); playlists.WL.items = titled(4); playlists.WL.canReorder = false;
+  const removed = await quickly(() => send({ type: 'REMOVE', playlistId: 'WL', keys: ['entry-0'], expectedFingerprint: fingerprints }));
+  assert.equal(removed.undo.canReorder, false); edits = [];
+  const result = await undoDelete(removed.job.id);
+  assert.equal(result.ok, true, result.error); assert.equal(result.job.inPlace, false); assert.equal(result.job.phase, 'completed');
+  assert.deepEqual(kinds(), ['ACTION_ADD_VIDEO']); assert.equal(videos().at(-1), 'v0000000000');
+});
+test('undoing a delete of every video starts from an empty playlist, which YouTube reports as not sortable', async () => {
+  const { before, id, undo } = await deleted([0, 1, 2], { count: 3 });
+  assert.equal(undo.canReorder, true);
+  readResult = command => ({ ok: true, ...clone(playlists[command.playlistId]), canReorder: playlists[command.playlistId].items.length > 0, fingerprint: fingerprints });
+  const result = await undoDelete(id);
+  assert.equal(result.ok, true, result.error); assert.deepEqual(videos(), before.map(entry => entry.videoId));
+});
+const gone = 'v0000000001';
+const adds = command => (command.actions || [command.action]).map(action => action.addedVideoId).filter(Boolean);
+for (const [name, answer] of [
+  ['refuses it', () => [{ result: { ok: false, error: 'YouTube rejected the request (400). Refresh before retrying.', refused: true } }]],
+  ['says yes but leaves it out', () => [{ result: { ok: true } }]]
+]) test(`a video that became unavailable does not hold back the others when YouTube ${name}`, async () => {
+  const { before, id } = await deleted([0, 1, 2]);
+  const sent = [];
+  const result = await withEdits((command, pass) => { sent.push(...adds(command)); return adds(command).includes(gone) ? answer() : pass(); }, () => undoDelete(id));
+  assert.equal(result.ok, true, result.error); assert.equal(result.job.phase, 'completed');
+  assert.deepEqual([result.job.copied, result.job.missing], [['entry-0', 'entry-2'], ['entry-1']]);
+  assert.deepEqual(videos(), before.filter(entry => entry.videoId !== gone).map(entry => entry.videoId));
+  assert.equal(new Set(sent).size, sent.length); assert.equal(sent.length, 3);
+});
+test('a long undo groups its adds, sends each video once, and loses only the refused request', async () => {
+  const { id } = await deleted(Array.from({ length: 120 }, (_, i) => i), { count: 121 });
+  const sent = [], sizes = [];
+  const result = await withEdits((command, pass) => {
+    const ids = adds(command); if (ids.length) { sent.push(...ids); sizes.push(ids.length); }
+    return ids.includes(gone) ? [{ result: { ok: false, error: 'No.', refused: true } }] : pass();
+  }, () => undoDelete(id));
+  assert.equal(result.ok, true, result.error);
+  assert.equal(sizes.length, 40); assert.ok(sizes.every(size => size === 3)); assert.equal(new Set(sent).size, 120);
+  assert.deepEqual(result.job.missing, ['entry-0', 'entry-1', 'entry-2']); assert.equal(result.job.copied.length, 117);
+  assert.deepEqual(videos(), Array.from({ length: 118 }, (_, i) => `v${String(i + 3).padStart(10, '0')}`));
+});
+test('when YouTube adds none of them the playlist is as the delete left it, and the undo can be tried later', async () => {
+  const { before, id, undo } = await deleted([1, 2]), left = order();
+  const none = await withEdits(() => [{ result: { ok: false, error: 'No.', refused: true } }], () => undoDelete(id));
+  assert.equal(none.ok, false); assert.equal(none.jobId, undefined);
+  assert.equal(none.error, 'Nothing was put back: YouTube did not add any of the 2 videos. They may be private or deleted now.');
+  assert.deepEqual(order(), left); assert.equal(data.activeJob, null); assert.deepEqual(data.undoSort, undo); assert.equal(data.history[0].id, id);
+  assert.ok(Object.keys(data).filter(key => key.startsWith('job-payload:')).every(key => key.startsWith(`job-payload:${id}:`)));
+  assert.equal((await undoDelete(id)).ok, true); assert.deepEqual(videos(), before.map(entry => entry.videoId));
+});
+test('videos YouTube accepted but never showed are not offered to be sent again', async () => {
+  const { id } = await deleted([1, 2]);
+  const result = await withEdits(() => [{ result: { ok: true } }], () => undoDelete(id));
+  assert.equal(result.ok, true, result.error); assert.deepEqual([result.job.copied, result.job.missing.length], [[], 2]);
+  assert.equal(data.undoSort, null); assert.equal(data.history[0].restores, id);
+});
+test('an unanswered add is settled by reading: present goes on, absent stops without sending anything again', async () => {
+  for (const arrived of [true, false]) {
+    const { before, id } = await deleted([0, 1, 2]);
+    const sent = [];
+    const result = await withEdits(async (command, pass) => {
+      sent.push(...adds(command));
+      if (!adds(command).includes(gone)) return pass();
+      if (arrived) await pass();
+      return [{ result: { ok: false, error: 'YouTube request interrupted; outcome is unknown. Refresh before retrying.' } }];
+    }, () => undoDelete(id));
+    if (arrived) { assert.equal(result.ok, true, result.error); assert.deepEqual(videos(), before.map(entry => entry.videoId)); assert.deepEqual(sent, ['v0000000000', gone, 'v0000000002']); continue; }
+    assert.equal(result.ok, false); assert.equal(result.jobId, data.activeJob.id); assert.deepEqual(sent, ['v0000000000', gone]);
+    assert.deepEqual([data.activeJob.kind, data.activeJob.step, data.activeJob.phase, data.activeJob.intent.kind, data.activeJob.copied, data.activeJob.removed], ['restore', 'add', 'interrupted', 'add_batch', ['entry-0'], []]);
+    // It waits for review: no check or finish can act on it, and closing it sends nothing.
+    for (const type of ['CHECK_OPERATION', 'FINISH_MOVE', 'UNDO_DELETE']) assert.equal((await send({ type, jobId: result.jobId, playlistId: 'WL', expectedFingerprint: fingerprints })).ok, false);
+    assert.equal((await send({ type: 'DISMISS', jobId: result.jobId })).ok, true);
+    assert.equal(data.undoSort, null); assert.equal(data.history[1].id, id); assert.deepEqual(sent, ['v0000000000', gone]);
+  }
+});
+test('being rate limited ends the adding instead of blaming the videos', async () => {
+  const { id } = await deleted([0, 1, 2]); let sent = 0;
+  const result = await withEdits(() => { sent++; return [{ result: { ok: false, error: 'YouTube request failed (HTTP 429). Refresh before retrying.', refused: true } }]; }, () => undoDelete(id));
+  assert.equal(result.ok, false); assert.match(result.error, /429/); assert.equal(sent, 1); assert.equal(data.activeJob.phase, 'interrupted');
+});
+test('undo delete can be stopped between batches while adding and while ordering, and each says which', async () => {
+  // Eleven videos are two groups of adds; the stop arrives during the first.
+  const first = await deleted(Array.from({ length: 11 }, (_, i) => i), { count: 12 });
+  const adding = await withEdits(async (_, pass) => { await send({ type: 'STOP', jobId: data.activeJob.id }); return pass(); }, () => undoDelete(first.id));
+  assert.equal(adding.stopped, true, adding.error);
+  assert.deepEqual([data.activeJob.phase, data.activeJob.step, data.activeJob.intent, data.activeJob.copied.length, edits.length], ['stopped', 'add', null, 10, 10]);
+  assert.deepEqual(kinds().filter(kind => kind !== 'ACTION_ADD_VIDEO'), []);
+  // Stopped after the last add: every video is back and no move is sent.
+  const second = await deleted([0, 1]);
+  const ordering = await withEdits(async (command, pass) => { if (adds(command).includes(gone)) await send({ type: 'STOP', jobId: data.activeJob.id }); return pass(); }, () => undoDelete(second.id));
+  assert.equal(ordering.stopped, true, ordering.error);
+  assert.deepEqual([data.activeJob.phase, data.activeJob.step, data.activeJob.copied.length, data.activeJob.reordered.length], ['stopped', 'order', 2, 0]);
+  assert.deepEqual(kinds(), ['ACTION_ADD_VIDEO', 'ACTION_ADD_VIDEO']);
+});
+test('undo delete stops when the playlist changes under it, in either step, and removes nothing', async () => {
+  for (const step of ['add', 'order']) {
+    const { id } = await deleted([0, 1]);
+    const result = await withEdits(async (command, pass) => {
+      const answer = await pass();
+      if (Boolean(adds(command).length) === (step === 'add') && !videos().includes('zzzzzzzzzzz')) playlists.WL.items.push({ ...item, videoId: 'zzzzzzzzzzz', setVideoId: 'entry-stranger' });
+      return answer;
+    }, () => undoDelete(id));
+    assert.equal(result.ok, false); assert.match(result.error, step === 'add' ? /changed while videos were being put back/ : /membership changed/);
+    assert.deepEqual([data.activeJob.phase, data.activeJob.step], ['interrupted', step]);
+    assert.ok(!kinds().includes('ACTION_REMOVE_VIDEO'));
+  }
+});
+test('a worker that dies during an undo leaves a journal that names the step', async () => {
+  for (const step of ['add', 'order']) {
+    const { id } = await deleted([0, 1]);
+    let journal;
+    await withEdits((command, pass) => { if (Boolean(adds(command).length) === (step === 'add')) journal ||= clone(data); return pass(); }, () => undoDelete(id));
+    data = journal;
+    const status = await send({ type: 'STATUS' });
+    assert.deepEqual([status.activeJob.kind, status.activeJob.step, status.activeJob.phase], ['restore', step, step === 'add' ? 'copying' : 'reordering']);
+    const blocked = await undoDelete(id); assert.equal(blocked.ok, false); assert.match(blocked.error, /Review or stop the saved operation/);
+    assert.equal(data.history[0].id, id);
+  }
+});
+test('a delete stopped between batches is undone from what it verifiably removed; one with an open batch is not offered', async () => {
+  reset(); playlists.WL.items = titled(60);
+  const before = videos();
+  const halted = await withEdits(async (_, pass) => { await send({ type: 'STOP', jobId: data.activeJob.id }); return pass(); }, () => quickly(() => send({ type: 'REMOVE', playlistId: 'WL', keys: order(), expectedFingerprint: fingerprints })));
+  assert.equal(halted.stopped, true); assert.equal(playlists.WL.items.length, 10);
+  assert.match((await undoDelete(halted.job.id)).error, /Review or stop/);
+  await send({ type: 'DISMISS', jobId: halted.job.id });
+  assert.deepEqual([data.undoSort.removed, data.undoSort.back], [50, 50]);
+  const result = await undoDelete(halted.job.id);
+  assert.equal(result.ok, true, result.error); assert.deepEqual(videos(), before);
+  // The removal went out and its answer was lost, with nothing visible: what is gone is not certain.
+  reset(); playlists.WL.items = titled(3);
+  const lost = await withEdits(() => [{ result: { ok: false, error: 'outcome is unknown' } }], () => quickly(() => send({ type: 'REMOVE', playlistId: 'WL', keys: ['entry-0'], expectedFingerprint: fingerprints })));
+  assert.equal(lost.ok, false); await send({ type: 'DISMISS', jobId: lost.jobId }); assert.equal(data.undoSort, null);
+});
+test('a full store refuses the undo before anything is sent and keeps the backup it needs', async () => {
+  const { before, id, undo } = await deleted([1]), sent = edits.length;
+  const full = await withFullStore(update => Boolean(update.activeJob), () => undoDelete(id));
+  assert.equal(full.ok, false); assert.match(full.error, /^Nothing was put back: the extension’s storage is full.*download that backup first/);
+  assert.equal(edits.length, sent); assert.equal(data.activeJob, null); assert.deepEqual(data.undoSort, undo); assert.equal(payload(data.history[0], 'sourceBefore').items.length, 6);
+  assert.equal((await undoDelete(id)).ok, true); assert.deepEqual(videos(), before.map(entry => entry.videoId));
+});
+test('a store that fills between the two steps leaves the videos back and a record that says so', async () => {
+  const { id } = await deleted([0, 1]);
+  const full = await withFullStore(update => Object.keys(update).some(key => key.endsWith(':sourceBefore')), () => undoDelete(id));
+  assert.equal(full.ok, false); assert.equal(full.jobId, data.activeJob.id);
+  assert.deepEqual([data.activeJob.phase, data.activeJob.step, data.activeJob.copied.length, data.activeJob.intent], ['interrupted', 'add', 2, null]);
+  assert.deepEqual(kinds(), ['ACTION_ADD_VIDEO', 'ACTION_ADD_VIDEO']); assert.equal(playlists.WL.items.length, 6);
+  // The delete's backup is still there while its undo waits for review.
+  assert.equal(data.history[0].id, id); assert.equal(payload(data.history[0], 'sourceBefore').items.length, 6);
+});

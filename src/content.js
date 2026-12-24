@@ -124,7 +124,7 @@
   function messageDialog(title, text) { const body = dialog(title); body.append(element('p', text, 'error-copy')); if (/saved operation before starting another/i.test(text)) body.append(button('Review saved operation', recoveryDialog)); else if (playlistId()) body.append(button('Check playlist reader', readerDialog)); footer(body); }
   function announce(text) { const full = String(text || ''); notice(full.length > 140 ? `${full.slice(0, 110).trim()}…` : full, full.length > 140 ? 'Details' : null, () => messageDialog('Operation details', full)); }
   function refreshNotice(text) { notice(text, 'Refresh', () => location.reload(), true); }
-  function report(error) { closePanel(); if (/saved operation before starting another/i.test(error?.message || '')) { notice('A stopped operation needs review.', 'Review', recoveryDialog, true, 'error'); return; } if (/^Storage is full/.test(error?.message || '')) { notice('Storage is full.', 'Review history', recoveryDialog, true, 'error'); return; } if (error?.refreshPage) { refreshNotice(error.message); return; } if (/^Nothing deleted:/.test(error?.message || '')) { notice(error.message, 'Refresh', () => location.reload(), true, 'error'); return; } const full = error?.message || String(error); notice('Couldn’t complete this step.', 'Details', () => messageDialog('Couldn’t complete this step', full), true, 'error'); }
+  function report(error) { closePanel(); if (/saved operation before starting another/i.test(error?.message || '')) { notice('A stopped operation needs review.', 'Review', recoveryDialog, true, 'error'); return; } if (/^Storage is full/.test(error?.message || '')) { notice('Storage is full.', 'Review history', recoveryDialog, true, 'error'); return; } if (error?.refreshPage) { refreshNotice(error.message); return; } if (/^Nothing was put back:/.test(error?.message || '')) { notice(error.message, /storage is full/.test(error.message) ? 'Review history' : null, recoveryDialog, true, 'error'); return; } if (/^Nothing deleted:/.test(error?.message || '')) { notice(error.message, 'Refresh', () => location.reload(), true, 'error'); return; } const full = error?.message || String(error); notice('Couldn’t complete this step.', 'Details', () => messageDialog('Couldn’t complete this step', full), true, 'error'); }
   async function send(type, values = {}) {
     const disconnected = () => Object.assign(new Error('Extension updated. Refresh YouTube to reconnect.'), { refreshPage: true });
     if (typeof chrome === 'undefined' || typeof chrome.runtime?.sendMessage !== 'function') throw disconnected();
@@ -279,7 +279,7 @@
     const total = reordering ? active.plannedMoves : active?.itemCount ?? active?.items?.length;
     progress.dataset.indeterminate = String(!total);
     progress.style.setProperty('--progress', String(total ? Math.min(1, done / total) : 0));
-    if (running && active) label.textContent = `${removing ? 'Removing' : reordering ? 'Ordering' : 'Saving'} ${done}${total ? ` / ${total}` : '…'}`;
+    if (running && active) label.textContent = `${removing ? 'Removing' : reordering ? 'Ordering' : active.kind === 'restore' ? 'Restoring' : 'Saving'} ${done}${total ? ` / ${total}` : '…'}`;
     const stop = /** @type {HTMLButtonElement} */ (root.querySelector('[data-action=stop]'));
     stop.hidden = !running || !active?.id || !['copying', 'removing', 'sorting', 'reordering'].includes(active.phase);
     stop.disabled = Boolean(active?.stopRequested); stop.textContent = active?.stopRequested ? 'Stopping…' : 'Stop';
@@ -705,8 +705,10 @@
     add('cut', 'Cut selection', editReason || 'Move only after destination copies are verified', cutDialog, Boolean(editReason));
     add('toggle', 'Move in this playlist…', editReason || (!reorderable ? 'Open a playlist that supports reordering' : 'Move the selection to the top, bottom, or a custom position'), reorderDialog, !reorderable);
     add('all', selected.size ? 'Sort selected videos…' : 'Sort playlist…', selected.size ? `Order only the ${plural(selected.size, 'selected video')}` : 'Order the entire playlist by title, channel, or duration', sortDialog, needsReload || !snapshot?.complete || !snapshot?.editable || !snapshot?.canReorder || !snapshot?.items.length || Boolean(selected.size && !exact));
-    // Offered only while the last thing done here was a sort of this playlist.
-    if (undoTarget()) add('undo', 'Undo last sort…', 'Put the videos back in the order they had before the sort', () => undoSortDialog(), needsReload || !snapshot?.complete || !snapshot.editable || !snapshot.canReorder);
+    // Offered only while the last thing done here was a sort of, or a delete from, this playlist.
+    const undo = undoTarget();
+    if (undo?.kind === 'remove') add('undo', 'Undo last delete…', 'Put the deleted videos back in this playlist', () => undoDeleteDialog(), needsReload || !snapshot?.complete || !snapshot.editable);
+    else if (undo) add('undo', 'Undo last sort…', 'Put the videos back in the order they had before the sort', () => undoSortDialog(), needsReload || !snapshot?.complete || !snapshot.editable || !snapshot.canReorder);
     // Shown only when there is something to pick, so an ordinary playlist's menu stays short.
     const repeats = wholePlaylist() && identified ? duplicates.length : 0, gone = wholePlaylist() && identified ? unavailable.length : 0;
     if (repeats || gone || selected.size) { divide(); group('Select'); }
@@ -755,7 +757,7 @@
   function undoTarget() { const target = /** @type {any} */ (operationStatus).undoSort; return target?.playlistId && target.playlistId === playlistId() ? target : null; }
   // Undo covers order only. The worker re-reads the playlist and refuses if its videos changed.
   function undoSortDialog(target = undoTarget(), fingerprint = snapshot?.fingerprint) {
-    if (!target || target.playlistId !== playlistId()) throw new Error('There is no sort to undo on this playlist.');
+    if (!target || target.kind || target.playlistId !== playlistId()) throw new Error('There is no sort to undo on this playlist.');
     const capturedScope = navigationScope(), body = dialog('Undo last sort?');
     body.append(element('p', 'Videos go back to the order they had before the sort. Nothing is added or removed.'));
     footer(body, 'Undo sort', async () => {
@@ -775,6 +777,30 @@
         closeDialog(); notice(error.message, null, null, true, 'error');
       }
     });
+  }
+  // Says before anything is sent how many videos come back, where, and what cannot be restored.
+  // The numbers come from the delete's backup; the worker plans from the same backup.
+  function undoDeleteDialog(target = undoTarget(), fingerprint = snapshot?.fingerprint) {
+    if (target?.kind !== 'remove' || target.playlistId !== playlistId()) throw new Error('There is no delete to undo on this playlist.');
+    const capturedScope = navigationScope(), body = dialog('Undo last delete?'), { removed, back, unavailable, repeats } = target, one = back === 1;
+    const where = target.canReorder ? `${one ? 'its' : 'their'} earlier ${one ? 'place' : 'places'}` : `the end of the playlist, because YouTube does not allow this one to be reordered`;
+    body.append(element('p', `${back === removed ? one ? 'The deleted video goes' : `All ${back} deleted videos go` : `${back} of the ${removed} deleted videos ${one ? 'goes' : 'go'}`} back to ${where}.`));
+    if (unavailable) body.append(element('p', `${unavailable} cannot come back: ${unavailable === 1 ? 'the video was' : 'those videos were'} already unavailable when deleted.`));
+    if (repeats) body.append(element('p', `${repeats} ${repeats === 1 ? 'was an extra copy' : 'were extra copies'}. Each video comes back once at most, and not at all if the playlist still has it.`));
+    body.append(element('p', `YouTube counts ${one ? 'it' : 'them'} as added today; the original date is lost. A video that has become private or deleted since then stays out. If the playlist changed after the delete, nothing is done.`, 'note'));
+    footer(body, 'Undo delete', () => {
+      if (navigationScope() !== capturedScope) throw new Error('The playlist changed. Open it again to undo the delete.');
+      return operation('UNDO_DELETE', { playlistId: target.playlistId, jobId: target.jobId, expectedFingerprint: fingerprint });
+    });
+  }
+  // What an undone delete verifiably brought back. Also describes one that ended midway: it
+  // only ever adds and reorders, so there is never a removal to report or to finish.
+  function restoredText(job) {
+    const total = job.itemCount ?? job.items?.length ?? 0, done = job.copied?.length || 0, missing = job.missing?.length || 0;
+    const count = !done ? total === 1 ? 'The video is not' : `None of the ${total} videos are` : done === total ? done === 1 ? 'The video is' : `All ${done} videos are` : `${done} of ${total} videos ${done === 1 ? 'is' : 'are'}`;
+    if (job.phase !== 'completed') return job.step === 'order' ? `${count} back in the playlist. Restoring ${done === 1 ? 'its place' : 'their places'} stopped before it finished.`
+      : `${count} back${done ? ', but not in place yet' : ''}. ${job.intent ? 'YouTube did not confirm the last request, so more may have arrived. ' : ''}Nothing was removed.`;
+    return `${count} back${done && !job.inPlace ? ' at the end of the playlist' : ''}.${missing ? ` YouTube did not add ${done ? missing === 1 ? 'the other one' : `the other ${missing}` : total === 1 ? 'it' : 'them'}; ${missing === 1 ? 'it' : 'they'} may be private or deleted now.` : ''}`;
   }
   // Runs an order change while the toolbar is hidden. The notice stays up for the whole
   // run and, once the job is saved, shows how many moves are verified and offers Stop.
@@ -894,7 +920,7 @@
       }
     } catch { /* Current playlist remains available if the picker is unavailable. */ }
   }
-  function closeDialog() { if (backdrop.hidden) return; backdrop.hidden = true; backdrop.replaceChildren(); headerConfigButton?.setAttribute('aria-expanded', 'false'); dialogFocus?.focus?.(); }
+  function closeDialog() { if (backdrop.hidden) return; backdrop.hidden = true; backdrop.replaceChildren(); headerConfigButton?.setAttribute('aria-expanded', 'false'); (dialogFocus?.getClientRects?.().length ? dialogFocus : /** @type {HTMLElement} */ (root.querySelector('[data-action="menu"]'))).focus?.(); }
   function dialog(title) {
     // A dialog opened from another dialog keeps the first opener, so closing returns focus there.
     const opener = root.activeElement || document.activeElement;
@@ -1054,8 +1080,14 @@
       await dismissing;
       try { result = await send(type, args); }
       catch (/** @type {any} */ error) {
-        if (!['TRANSFER', 'PASTE'].includes(type)) throw error;
+        if (!['TRANSFER', 'PASTE', 'UNDO_DELETE'].includes(type)) throw error;
         const { activeJob } = await send('STATUS');
+        if (type === 'UNDO_DELETE') {
+          if (!error.jobId || activeJob?.id !== error.jobId) throw error;
+          // Videos may have been added that this page does not show.
+          if (enabled && navigationScope() === operationScope) { needsReload = true; notice(''); pendingReview(activeJob); }
+          return;
+        }
         if (!error.jobId || activeJob?.id !== error.jobId || activeJob.targetId !== args.targetId || (args.playlistId && activeJob.sourceId !== args.playlistId)) throw error;
         try { result = await send('CHECK_OPERATION', { jobId: activeJob.id }); }
         catch { if (enabled && navigationScope() === operationScope) pendingReview(activeJob); return; }
@@ -1063,17 +1095,25 @@
       if (!enabled || navigationScope() !== operationScope) return result;
       const job = result.job;
       if (!result.stopped) deselect();
-      const affectsCurrent = (['REMOVE', 'FINISH_MOVE', 'REORDER', 'SORT', 'UNDO_SORT'].includes(type) && job?.sourceId === playlistId()) || (['TRANSFER', 'PASTE'].includes(type) && args.targetId === playlistId());
+      const affectsCurrent = (['REMOVE', 'FINISH_MOVE', 'REORDER', 'SORT', 'UNDO_SORT', 'UNDO_DELETE'].includes(type) && job?.sourceId === playlistId()) || (['TRANSFER', 'PASTE'].includes(type) && args.targetId === playlistId());
       const destination = ['TRANSFER', 'PASTE', 'FINISH_MOVE'].includes(type) && job?.targetId && job.targetId !== playlistId() && !result.stopped && job.phase !== 'ready_to_remove';
       const doneText = type === 'FINISH_MOVE' ? `Moved to ${job?.targetBefore?.title || 'playlist'}.` : `Saved to ${job?.targetBefore?.title || 'playlist'}.`;
+      const refresh = () => location.reload(), undoDelete = result.undo ? { text: 'Undo', action: () => undoDeleteDialog(result.undo, job.fingerprint) } : null;
       // When this page can't update in place (Shorts grids), one notice offers both the destination and a refresh.
-      const updated = !affectsCurrent || await syncView(job, destination ? () => savedNotice(job, `${doneText} Refresh to see this playlist’s changes.`, { text: 'Refresh', action: () => location.reload() }) : null);
-      if (result.stopped) {
+      // Returned videos are new rows, which YouTube has to draw itself, so an undone delete usually ends here.
+      const stale = destination ? () => savedNotice(job, `${doneText} Refresh to see this playlist’s changes.`, { text: 'Refresh', action: refresh })
+        : type === 'UNDO_DELETE' ? () => notice(`${result.stopped ? 'Undo stopped. ' : ''}${restoredText(job)} Refresh to see ${job.copied?.length === 1 ? 'it' : 'them'}.`, 'Refresh', refresh, true, 'status', result.stopped ? { text: 'Review', action: recoveryDialog } : null)
+          : undoDelete && !result.stopped ? () => notice('Videos deleted from playlist. Refresh to see the change.', 'Refresh', refresh, true, 'status', undoDelete) : null;
+      const updated = !affectsCurrent || await syncView(job, stale);
+      if (type === 'UNDO_DELETE') {
+        if (updated) notice(`${result.stopped ? 'Undo stopped. ' : ''}${restoredText(job)}`, result.stopped ? 'Review' : null, recoveryDialog, true);
+      } else if (result.stopped) {
         if (updated) notice(`Stopped. ${plural(job.removed?.length || job.reordered?.length || job.copied?.length || 0, 'change')} verified.`, 'Review', recoveryDialog, true);
       } else if (job?.phase === 'ready_to_remove') moveReview(job, savedFromCopy);
       else if (updated && destination) savedNotice(job, doneText);
       else if (updated && result.unchanged) announce('The playlist is already in that order.');
       else if (updated && type === 'SORT' && job?.plannedMoves) notice('Playlist order updated.', 'Undo', () => undoSortDialog({ jobId: job.id, playlistId: job.sourceId }, job.fingerprint));
+      else if (updated && undoDelete) notice('Videos deleted from playlist.', undoDelete.text, undoDelete.action);
       else if (updated) announce(type === 'REMOVE' ? 'Videos deleted from playlist.' : type === 'FINISH_MOVE' ? 'Videos moved.' : type === 'UNDO_SORT' ? 'Earlier order restored.' : ['REORDER', 'SORT'].includes(type) ? 'Playlist order updated.' : 'Videos saved.');
       return result;
     } finally { working = false; refreshStatus(); syncRows(); }
@@ -1154,6 +1194,11 @@
   }
   function pendingReview(job) {
     if (job.phase === 'ready_to_remove') return moveReview(job);
+    if (job.kind === 'restore') {
+      const body = compact('Undo stopped'); body.append(element('p', restoredText(job)));
+      body.append(button('Close saved operation', async () => { await send('DISMISS', { jobId: job.id }); closePanel(); notice(''); }), button('Details', () => { closePanel(); return recoveryDialog(); }));
+      return;
+    }
     const removing = job.removed?.length || ['remove', 'remove_batch'].includes(job.intent?.kind);
     const body = compact(removing ? 'Review removal' : 'Check saved videos'); body.append(element('p', removing ? 'Removal stopped before it could be fully verified. Review the saved links and backup.' : 'The last save needs checking. Originals are kept.'));
     if (!removing && ['copy', 'move'].includes(job.kind)) body.append(button('Check again', () => operation('CHECK_OPERATION', { jobId: job.id }), 'text primary'));
@@ -1164,16 +1209,18 @@
     body.append(element('p', 'Your saved videos and playlist backups stay available when you close or reload YouTube.', 'note'));
     const render = (job, current = false) => {
       const card = element('div', '', 'saved'), items = job.items || [], actions = element('div', '', 'saved-actions');
-      card.append(element('strong', `${job.kind === 'move' ? 'Move' : job.kind === 'remove' ? 'Removal' : job.kind === 'sort' ? 'Sort' : job.restores ? 'Undo sort' : job.kind === 'reorder' ? 'Reorder' : 'Copy'} · ${plural(items.length, 'video')}`));
+      card.append(element('strong', `${job.kind === 'restore' ? 'Undo delete' : job.kind === 'move' ? 'Move' : job.kind === 'remove' ? 'Removal' : job.kind === 'sort' ? 'Sort' : job.restores ? 'Undo sort' : job.kind === 'reorder' ? 'Reorder' : 'Copy'} · ${plural(items.length, 'video')}`));
       card.append(element('small', `Started ${new Date(job.createdAt || job.savedAt || Date.now()).toLocaleString()}`));
-      if (job.targetId) card.append(element('small', `Destination: ${job.targetBefore?.title || job.targetId}`));
-      card.append(element('small', current ? job.phase === 'ready_to_remove' ? 'Copies verified. Originals kept.' : status.busy ? 'A step is running.' : 'Stopped before completion. Review the saved videos.' : `Saved ${new Date(job.createdAt || job.savedAt || Date.now()).toLocaleString()}`));
+      if (job.targetId && job.kind !== 'restore') card.append(element('small', `Destination: ${job.targetBefore?.title || job.targetId}`));
+      card.append(element('small', current ? job.phase === 'ready_to_remove' ? 'Copies verified. Originals kept.' : status.busy ? 'A step is running.' : job.kind === 'restore' ? restoredText(job) : 'Stopped before completion. Review the saved videos.' : `Saved ${new Date(job.createdAt || job.savedAt || Date.now()).toLocaleString()}`));
       if (job.error) card.append(element('p', job.error, 'error note'));
       actions.append(button('Copy links', () => copyLinks(items)), button('Save links', () => download('saved-video-links.txt', links(items), 'text/plain')));
-      if (job.sourceBefore) actions.append(button('Download backup', () => download(`playlist-${job.sourceId || job.sourceBefore.playlistId}.json`, JSON.stringify(job.sourceBefore, null, 2))));
+      // An undo's own starting point is the playlist as it was before anything was put back.
+      const backup = job.kind === 'restore' ? job.targetBefore : job.sourceBefore;
+      if (backup) actions.append(button('Download backup', () => download(`playlist-${job.sourceId || backup.playlistId}.json`, JSON.stringify(backup, null, 2))));
       if (job.removalBefore) actions.append(button('Download removal backup', () => download(`playlist-${job.sourceId}-before-removal.json`, JSON.stringify(job.removalBefore, null, 2))));
       if (current && job.phase === 'ready_to_remove') actions.append(button('Review removal', () => moveReview(job)));
-      if (current) { const stop = button(job.removed?.length || ['remove', 'remove_batch'].includes(job.intent?.kind) ? 'Close saved operation' : 'Keep originals and close operation', async () => { await send('DISMISS'); await recoveryDialog(); }); stop.disabled = status.busy; actions.append(stop); }
+      if (current) { const stop = button(job.kind === 'restore' || job.removed?.length || ['remove', 'remove_batch'].includes(job.intent?.kind) ? 'Close saved operation' : 'Keep originals and close operation', async () => { await send('DISMISS'); await recoveryDialog(); }); stop.disabled = status.busy; actions.append(stop); }
       card.append(actions);
       if (current) {
         const details = element('details', '', 'diagnostics'), output = element('textarea');
@@ -1198,6 +1245,7 @@
     if (past) foot.prepend(button('Clear history', () => {
       const confirm = dialog('Clear history?');
       confirm.append(element('p', `${past} past ${past === 1 ? 'operation and its backup' : 'operations and their backups'} will be deleted from this browser. Playlists are not changed.`));
+      if (status.undoSort) confirm.append(element('p', `The last ${status.undoSort.kind === 'remove' ? 'delete' : 'sort'} can then no longer be undone.`));
       footer(confirm, 'Clear', async () => { await send('CLEAR_HISTORY'); await recoveryDialog(); }, true);
     }));
   }

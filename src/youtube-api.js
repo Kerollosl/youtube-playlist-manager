@@ -8,8 +8,12 @@ export async function youtubeCommand(command) {
   // Chrome hands the worker `null` when an injected function throws, so the reason for a refusal
   // ("Sign in to YouTube…", "account changed") never arrived and every one of them read as "no
   // usable result". Nothing leaves this function as an exception: a refusal is a value with its reason.
+  // For a change, `refused` says whether YouTube certainly did not carry it out: the request never
+  // left, or YouTube answered no. Without it the outcome is unknown, and only a read can settle it.
+  let changeSent = false;
   try { return await run(); } catch (/** @type {any} */ error) {
-    return { ok: false, error: typeof error?.message === 'string' && error.message ? error.message : 'YouTube returned no usable result.' };
+    const refused = ['edit', 'create'].includes(command?.type) && (!changeSent || error?.refused === true);
+    return { ok: false, error: typeof error?.message === 'string' && error.message ? error.message : 'YouTube returned no usable result.', ...(refused ? { refused } : {}) };
   }
   async function run() {
     const origin = 'https://www.youtube.com';
@@ -123,6 +127,7 @@ export async function youtubeCommand(command) {
       const headers = IT.buildHeaders({ get: config, context, authorization, accountIndex, delegated });
       const url = { href: IT.endpointUrl(config, path) };
       let response, sessionError = /** @type {any} */ (null);
+      if (mutation) changeSent = true;
       try {
         // The 25 s limit is per attempt. A 429 was not processed, so waiting it out
         // must not use up the limit and turn a known outcome into an unknown one.
@@ -132,7 +137,8 @@ export async function youtubeCommand(command) {
         }, {
           timeoutMs: 25000,
           // A retry is a new request: the same account must still be signed in.
-          beforeRetry: () => { try { assertSession(); } catch (error) { sessionError = error; throw error; } }
+          // Every attempt before it was turned away with a 429, so nothing was carried out.
+          beforeRetry: () => { try { assertSession(); } catch (/** @type {any} */ error) { error.refused = true; sessionError = error; throw error; } }
         });
       } catch (/** @type {any} */ error) {
         if (sessionError) throw sessionError;
@@ -142,7 +148,7 @@ export async function youtubeCommand(command) {
       }
       if (!response.ok) {
         throw Object.assign(new Error(`YouTube request failed (HTTP ${response.status}).${mutation ? ' Refresh before retrying.' : ''}`),
-          { transient: !mutation && response.status >= 500 });
+          { transient: !mutation && response.status >= 500, refused: response.status >= 400 && response.status < 500 && response.status !== 408 });
       }
       let data;
       try { data = await response.json(); } catch {
@@ -150,10 +156,12 @@ export async function youtubeCommand(command) {
       }
       if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('YouTube returned an unexpected response.');
       if (data.error || (data.status && data.status !== 'STATUS_SUCCEEDED')) {
-        throw new Error(`YouTube rejected the request${data.error?.code ? ` (${data.error.code})` : ''}. Refresh before retrying.`);
+        throw Object.assign(new Error(`YouTube rejected the request${data.error?.code ? ` (${data.error.code})` : ''}. Refresh before retrying.`),
+          { refused: !(data.error?.code >= 500) });
       }
       if (containers(data.alerts, 'alertRenderer').some(alert => alert.type === 'ERROR')) {
-        throw new Error('YouTube reported a playlist error. Refresh before retrying.');
+        // An answered edit is settled. A new playlist may exist even beside an error notice.
+        throw Object.assign(new Error('YouTube reported a playlist error. Refresh before retrying.'), { refused: path !== 'playlist/create' });
       }
       return data;
     }

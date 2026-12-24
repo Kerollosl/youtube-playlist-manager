@@ -219,6 +219,89 @@ export async function copyItems(job, io) {
   }
 }
 
+// What an undo of a delete can put back, from the delete's own backup. A deleted entry comes back
+// unless YouTube already marked its video unavailable, or the video still has a copy in the
+// playlist: YouTube keeps one copy, so of several deleted copies the first position is restored.
+export function restorePlan(job) {
+  const removed = new Set(job.removed), kept = job.sourceBefore.items.filter(item => !removed.has(item.setVideoId));
+  const present = new Set(kept.map(item => item.videoId)), back = [];
+  let unavailable = 0, repeats = 0;
+  for (const item of job.sourceBefore.items) {
+    if (!removed.has(item.setVideoId)) continue;
+    if (!item.videoId || item.playable === false) unavailable++;
+    else if (present.has(item.videoId)) repeats++;
+    else { present.add(item.videoId); back.push(item); }
+  }
+  return { back, kept, unavailable, repeats };
+}
+export const sameEntries = (items, expected) => items.length === expected.length && items.every((item, index) => item.setVideoId === expected[index].setVideoId && item.videoId === expected[index].videoId);
+
+// The entries an undo has added so far: video ID to new entry. YouTube gives a returning video a new
+// occurrence ID. Everything else must be exactly what was there when the undo began.
+export function restoredEntries(job, snapshot) {
+  const before = new Set(job.targetBefore.items.map(item => item.setVideoId)), wanted = new Set(job.items.map(item => item.videoId)), back = new Map();
+  let intact = sameEntries(snapshot.items.filter(item => before.has(item.setVideoId)), job.targetBefore.items);
+  for (const item of snapshot.items) if (!before.has(item.setVideoId)) {
+    if (!wanted.has(item.videoId) || back.has(item.videoId)) intact = false;
+    back.set(item.videoId, item.setVideoId);
+  }
+  if (!intact) throw new Error('The playlist changed while videos were being put back. Stopped; nothing was removed.');
+  return back;
+}
+
+// Adds deleted videos back. Journaled, sent once and checked by reading, like a copy. A copy stops
+// at the first video that does not arrive; here one video that has become unavailable must not hold
+// back the others, whether YouTube then refuses the whole request or leaves that video out. So up to
+// 50 videos go in a request each, and a longer list in at most about 50 requests. A video YouTube
+// answered for that is absent from every read is recorded as missing. An unanswered request whose
+// videos never show up ends the run, because its outcome is unknown.
+export async function restoreItems(job, io) {
+  const perRequest = Math.min(BATCH_SIZE, Math.ceil(job.items.length / BATCH_SIZE)), perCheck = Math.min(BATCH_SIZE, perRequest * 10);
+  let rest = [...job.items], after = job.targetBefore;
+  while (rest.length) {
+    await io.beforeBatch?.();
+    const batch = rest.slice(0, perCheck), refused = new Set();
+    job.intent = { kind: 'add_batch', videoIds: batch.map(item => item.videoId), batchSize: batch.length };
+    await io.save(job);
+    let sent = 0, unanswered = /** @type {any} */ (null);
+    while (sent < batch.length && !unanswered) {
+      const request = batch.slice(sent, sent + perRequest);
+      sent += request.length;
+      try { await editBatch(io, job.targetId, request.map(item => ({ action: 'ACTION_ADD_VIDEO', addedVideoId: item.videoId }))); }
+      // Being rate limited says nothing about the video, and the next request would fare no better.
+      catch (/** @type {any} */ error) { if (error.refused && !/HTTP 429/.test(error.message)) for (const item of request) refused.add(item); else unanswered = error; }
+    }
+    const tried = batch.slice(0, sent);
+    let back = new Map();
+    for (const [attempt, delay] of [0, 250, 500, 1000, 2000].entries()) {
+      if (delay) await wait(io, delay);
+      after = await io.read(job.targetId);
+      assertAccount(after, job.fingerprint);
+      if (after.playlistId !== job.targetId) throw new Error('The playlist changed. Stopped; nothing was removed.');
+      back = restoredEntries(job, after);
+      job.verification = { attempts: attempt + 1, batchSize: tried.length, completed: back.size, checkedAt: Date.now() };
+      if (tried.every(item => back.has(item.videoId) || refused.has(item))) break;
+    }
+    job.copied.push(...tried.filter(item => back.has(item.videoId)).map(item => item.setVideoId));
+    const absent = tried.filter(item => !back.has(item.videoId));
+    if (absent.length && unanswered) throw unanswered;
+    job.missing.push(...absent.map(item => item.setVideoId));
+    // Accepted yet never seen. It could still turn up, so it must not be offered to be sent again.
+    if (absent.some(item => !refused.has(item))) job.unseen = true;
+    rest = rest.slice(sent);
+    job.intent = null;
+    await io.save(job);
+  }
+  return after;
+}
+
+// The order an undo returns to: the backup's, with each returned video's new entry in the place
+// its deleted entry had. Entries that did not come back are left out.
+export function restoredOrder(backup, job, back) {
+  const kept = new Set(job.targetBefore.items.map(item => item.setVideoId)), returning = new Set(job.items.map(item => item.setVideoId));
+  return backup.items.flatMap(item => kept.has(item.setVideoId) ? [item.setVideoId] : returning.has(item.setVideoId) && back.has(item.videoId) ? [back.get(item.videoId)] : []);
+}
+
 // A delete that comes from "Select duplicates" or "Select unavailable videos" carries what that
 // pick stood for. The pick was made from an earlier read; the promise is checked again on the read
 // made just before the first request. `items` are the selected entries as that fresh read has them.

@@ -657,10 +657,45 @@ test('every refusal leaves the page as a value with its reason, never as an exce
     assert.notEqual(result, null, `${name}: the reason must not be lost`);
     assert.equal(result.ok, false, name);
     assert.match(result.error, reason, name);
-    assert.deepEqual(Object.keys(result).sort(), ['error', 'ok'], `${name}: nothing but the reason leaves the page`);
+    // An edit adds one word: `refused`, when it certainly was not carried out.
+    const refused = command.type === 'edit' && name !== 'an interrupted edit';
+    assert.deepEqual(Object.keys(result).sort(), refused ? ['error', 'ok', 'refused'] : ['error', 'ok'], `${name}: nothing but the reason leaves the page`);
+    assert.equal(result.refused, refused || undefined, name);
   }
   // A refusal is still a refusal for the worker, and a successful command is untouched.
   await assert.rejects(page([], { LOGGED_IN: false }).run({ type: 'read', playlistId: 'PLtest' }), /Sign in to YouTube/);
   const fine = await asChromeDelivers(page([initial([row('one')])]).injected({ type: 'read', playlistId: 'PLtest' }));
   assert.deepEqual([fine.ok, fine.complete, fine.items.length], [true, true, 1]);
+});
+
+test('a change says whether YouTube certainly refused it or the outcome is unknown', async () => {
+  const create = { type: 'create', title: 'New', videoIds: [VIDEO], expectedFingerprint: FINGERPRINT };
+  const http = status => () => ({ ok: false, status, headers: { get: () => null }, json: async () => ({}) });
+  const alert = { alerts: [{ alertRenderer: { type: 'ERROR' } }] };
+  for (const [name, answer, refusedEdit, refusedCreate] of [
+    ['HTTP 403', http(403), true, true], ['HTTP 408', http(408), false, false], ['HTTP 500', http(500), false, false],
+    ['no connection', new Error('offline'), false, false],
+    ['an unreadable answer', () => ({ ok: true, status: 200, json: async () => { throw new Error('cut off'); } }), false, false],
+    ['a rejection', { error: { code: 400 } }, true, true], ['a server error in the body', { error: { code: 503 } }, false, false],
+    ['a failed status', { status: 'STATUS_FAILED' }, true, true], ['no confirmation at all', {}, false, false],
+    // An answered edit is settled; a playlist may have been made even though a notice came with it.
+    ['an error notice', alert, true, false]
+  ]) for (const [command, refused] of [[addOne, refusedEdit], [create, refusedCreate]]) {
+    const { injected, calls } = page([answer]);
+    const result = await injected(command);
+    assert.equal(result.ok, false); assert.equal(result.refused === true, refused, `${name}, ${command.type}`);
+    assert.equal(calls.length, 1);
+  }
+  // Nothing was sent at all: the account changed, or the request is not valid.
+  for (const command of [{ ...create, expectedFingerprint: 'a'.repeat(64) }, { ...create, title: ' ' }, { ...addOne, expectedFingerprint: 'a'.repeat(64) }]) {
+    const { injected, calls } = page([]);
+    assert.equal((await injected(command)).refused, true); assert.equal(calls.length, 0);
+  }
+  // Rate limited to the end, or the account changed while waiting it out: never carried out.
+  const limited = page([rateLimited('0'), rateLimited('0'), rateLimited('0'), rateLimited('0')], {}, virtualTimers());
+  assert.equal((await limited.injected(create)).refused, true); assert.equal(limited.calls.length, 4);
+  const switched = page([(_, config) => { config.DATASYNC_ID = 'someone-else'; return rateLimited('0')(); }], {}, virtualTimers());
+  assert.equal((await switched.injected(create)).refused, true); assert.equal(switched.calls.length, 1);
+  // A read has no such field.
+  assert.deepEqual(Object.keys(await page([http(403)]).injected({ type: 'read', playlistId: 'PLtest' })).sort(), ['error', 'ok']);
 });
