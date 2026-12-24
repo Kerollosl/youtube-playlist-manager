@@ -75,6 +75,18 @@ window.chrome = {
         document.getElementById('results').textContent = 'Read-only verification completed. No adds replayed.';
         return { ok: true, job };
       }
+      if (message.newTitle !== undefined) {
+        // Saving into a new playlist. `fixtureCreate` stands for YouTube's answer: 'lost', 'refused' or yes.
+        window.fixtureCreates = [...(window.fixtureCreates || []), structuredClone(message)];
+        const { queue } = fixtureStorage, chosen = structuredClone(message.type === 'PASTE' ? queue.items : fixtureItems.filter(item => message.keys.includes(item.setVideoId)));
+        const items = chosen.filter(item => item.playable !== false), kind = message.type === 'PASTE' ? queue.kind : message.kind;
+        if (window.fixtureCreate === 'refused') return { ok: false, error: 'No playlist was created: YouTube rejected the request (400). Refresh before retrying.' };
+        const job = { id: 'create-demo', fingerprint: 'demo', kind, sourceId: 'WL', sourceBefore: { playlistId: 'WL', title: 'Watch later' }, items, created: { title: message.newTitle, videoId: items[0].videoId }, leftOut: chosen.length - items.length, copied: [], removed: [], createdAt: Date.now() };
+        if (window.fixtureCreate === 'lost') { setActiveJob({ ...job, phase: 'interrupted', intent: { kind: 'create', title: message.newTitle }, error: 'YouTube did not confirm the new playlist.' }); return { ok: false, error: 'YouTube did not confirm the new playlist.', jobId: job.id }; }
+        Object.assign(job, { targetId: 'PLnew', targetBefore: { playlistId: 'PLnew', title: message.newTitle }, phase: kind === 'move' ? 'ready_to_remove' : 'completed' });
+        if (kind === 'move') setActiveJob(job);
+        return { ok: true, job: structuredClone(job) };
+      }
       if (message.type === 'TRANSFER' && message.kind === 'move') {
         // Saving from an editable playlist: copies are "verified" and the originals wait for a decision.
         const job = { id: 'move-demo', fingerprint: 'demo', kind: 'move', phase: 'ready_to_remove', sourceId: 'WL', targetId: message.targetId, sourceBefore: { playlistId: 'WL', title: 'Watch later' }, targetBefore: { playlistId: message.targetId, title: 'Research notes' }, items: structuredClone(fixtureItems.filter(item => message.keys.includes(item.setVideoId))) };

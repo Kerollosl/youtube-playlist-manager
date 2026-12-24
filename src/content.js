@@ -124,7 +124,7 @@
   function messageDialog(title, text) { const body = dialog(title); body.append(element('p', text, 'error-copy')); if (/saved operation before starting another/i.test(text)) body.append(button('Review saved operation', recoveryDialog)); else if (playlistId()) body.append(button('Check playlist reader', readerDialog)); footer(body); }
   function announce(text) { const full = String(text || ''); notice(full.length > 140 ? `${full.slice(0, 110).trim()}…` : full, full.length > 140 ? 'Details' : null, () => messageDialog('Operation details', full)); }
   function refreshNotice(text) { notice(text, 'Refresh', () => location.reload(), true); }
-  function report(error) { closePanel(); if (/saved operation before starting another/i.test(error?.message || '')) { notice('A stopped operation needs review.', 'Review', recoveryDialog, true, 'error'); return; } if (/^Storage is full/.test(error?.message || '')) { notice('Storage is full.', 'Review history', recoveryDialog, true, 'error'); return; } if (error?.refreshPage) { refreshNotice(error.message); return; } if (/^Nothing was put back:/.test(error?.message || '')) { notice(error.message, /storage is full/.test(error.message) ? 'Review history' : null, recoveryDialog, true, 'error'); return; } if (/^Nothing deleted:/.test(error?.message || '')) { notice(error.message, 'Refresh', () => location.reload(), true, 'error'); return; } const full = error?.message || String(error); notice('Couldn’t complete this step.', 'Details', () => messageDialog('Couldn’t complete this step', full), true, 'error'); }
+  function report(error) { closePanel(); if (/saved operation before starting another/i.test(error?.message || '')) { notice('A stopped operation needs review.', 'Review', recoveryDialog, true, 'error'); return; } if (/^Storage is full/.test(error?.message || '')) { notice('Storage is full.', 'Review history', recoveryDialog, true, 'error'); return; } if (error?.refreshPage) { refreshNotice(error.message); return; } if (/^Nothing was put back:/.test(error?.message || '')) { notice(error.message, /storage is full/.test(error.message) ? 'Review history' : null, recoveryDialog, true, 'error'); return; } if (/^No playlist was created:/.test(error?.message || '')) { notice(error.message, null, null, true, 'error'); return; } if (/^Nothing deleted:/.test(error?.message || '')) { notice(error.message, 'Refresh', () => location.reload(), true, 'error'); return; } const full = error?.message || String(error); notice('Couldn’t complete this step.', 'Details', () => messageDialog('Couldn’t complete this step', full), true, 'error'); }
   async function send(type, values = {}) {
     const disconnected = () => Object.assign(new Error('Extension updated. Refresh YouTube to reconnect.'), { refreshPage: true });
     if (typeof chrome === 'undefined' || typeof chrome.runtime?.sendMessage !== 'function') throw disconnected();
@@ -784,7 +784,7 @@
     if (target?.kind !== 'remove' || target.playlistId !== playlistId()) throw new Error('There is no delete to undo on this playlist.');
     const capturedScope = navigationScope(), body = dialog('Undo last delete?'), { removed, back, unavailable, repeats } = target, one = back === 1;
     const where = target.canReorder ? `${one ? 'its' : 'their'} earlier ${one ? 'place' : 'places'}` : `the end of the playlist, because YouTube does not allow this one to be reordered`;
-    body.append(element('p', `${back === removed ? one ? 'The deleted video goes' : `All ${back} deleted videos go` : `${back} of the ${removed} deleted videos ${one ? 'goes' : 'go'}`} back to ${where}.`));
+    body.append(element('p', `${back === removed ? one ? 'The deleted video goes' : `${back === 2 ? 'Both' : `All ${back}`} deleted videos go` : `${back} of the ${removed} deleted videos ${one ? 'goes' : 'go'}`} back to ${where}.`));
     if (unavailable) body.append(element('p', `${unavailable} cannot come back: ${unavailable === 1 ? 'the video was' : 'those videos were'} already unavailable when deleted.`));
     if (repeats) body.append(element('p', `${repeats} ${repeats === 1 ? 'was an extra copy' : 'were extra copies'}. Each video comes back once at most, and not at all if the playlist still has it.`));
     body.append(element('p', `YouTube counts ${one ? 'it' : 'them'} as added today; the original date is lost. A video that has become private or deleted since then stays out. If the playlist changed after the delete, nothing is done.`, 'note'));
@@ -797,7 +797,7 @@
   // only ever adds and reorders, so there is never a removal to report or to finish.
   function restoredText(job) {
     const total = job.itemCount ?? job.items?.length ?? 0, done = job.copied?.length || 0, missing = job.missing?.length || 0;
-    const count = !done ? total === 1 ? 'The video is not' : `None of the ${total} videos are` : done === total ? done === 1 ? 'The video is' : `All ${done} videos are` : `${done} of ${total} videos ${done === 1 ? 'is' : 'are'}`;
+    const count = !done ? total === 1 ? 'The video is not' : `None of the ${total} videos are` : done === total ? done === 1 ? 'The video is' : `${done === 2 ? 'Both' : `All ${done}`} videos are` : `${done} of ${total} videos ${done === 1 ? 'is' : 'are'}`;
     if (job.phase !== 'completed') return job.step === 'order' ? `${count} back in the playlist. Restoring ${done === 1 ? 'its place' : 'their places'} stopped before it finished.`
       : `${count} back${done ? ', but not in place yet' : ''}. ${job.intent ? 'YouTube did not confirm the last request, so more may have arrived. ' : ''}Nothing was removed.`;
     return `${count} back${done && !job.inPlace ? ' at the end of the playlist' : ''}.${missing ? ` YouTube did not add ${done ? missing === 1 ? 'the other one' : `the other ${missing}` : total === 1 ? 'it' : 'them'}; ${missing === 1 ? 'it' : 'they'} may be private or deleted now.` : ''}`;
@@ -1088,8 +1088,10 @@
           if (enabled && navigationScope() === operationScope) { needsReload = true; notice(''); pendingReview(activeJob); }
           return;
         }
-        if (!error.jobId || activeJob?.id !== error.jobId || activeJob.targetId !== args.targetId || (args.playlistId && activeJob.sourceId !== args.playlistId)) throw error;
-        try { result = await send('CHECK_OPERATION', { jobId: activeJob.id }); }
+        // An unconfirmed new playlist has nothing to check yet: the review says to look for it.
+        const unconfirmed = activeJob?.created && !activeJob.targetId;
+        if (!error.jobId || activeJob?.id !== error.jobId || (args.newTitle === undefined ? activeJob.targetId !== args.targetId : !activeJob.created) || (args.playlistId && activeJob.sourceId !== args.playlistId)) throw error;
+        try { if (unconfirmed) throw error; result = await send('CHECK_OPERATION', { jobId: activeJob.id }); }
         catch { if (enabled && navigationScope() === operationScope) pendingReview(activeJob); return; }
       }
       if (!enabled || navigationScope() !== operationScope) return result;
@@ -1097,7 +1099,7 @@
       if (!result.stopped) deselect();
       const affectsCurrent = (['REMOVE', 'FINISH_MOVE', 'REORDER', 'SORT', 'UNDO_SORT', 'UNDO_DELETE'].includes(type) && job?.sourceId === playlistId()) || (['TRANSFER', 'PASTE'].includes(type) && args.targetId === playlistId());
       const destination = ['TRANSFER', 'PASTE', 'FINISH_MOVE'].includes(type) && job?.targetId && job.targetId !== playlistId() && !result.stopped && job.phase !== 'ready_to_remove';
-      const doneText = type === 'FINISH_MOVE' ? `Moved to ${job?.targetBefore?.title || 'playlist'}.` : `Saved to ${job?.targetBefore?.title || 'playlist'}.`;
+      const doneText = `${type === 'FINISH_MOVE' ? 'Moved' : 'Saved'} to ${job?.targetBefore?.title || 'playlist'}.${leftOutText(job)}`;
       const refresh = () => location.reload(), undoDelete = result.undo ? { text: 'Undo', action: () => undoDeleteDialog(result.undo, job.fingerprint) } : null;
       // When this page can't update in place (Shorts grids), one notice offers both the destination and a refresh.
       // Returned videos are new rows, which YouTube has to draw itself, so an undone delete usually ends here.
@@ -1108,7 +1110,7 @@
       if (type === 'UNDO_DELETE') {
         if (updated) notice(`${result.stopped ? 'Undo stopped. ' : ''}${restoredText(job)}`, result.stopped ? 'Review' : null, recoveryDialog, true);
       } else if (result.stopped) {
-        if (updated) notice(`Stopped. ${plural(job.removed?.length || job.reordered?.length || job.copied?.length || 0, 'change')} verified.`, 'Review', recoveryDialog, true);
+        if (updated) notice(`Stopped. ${job.created ? `“${job.created.title}” was created. ` : ''}${plural(job.removed?.length || job.reordered?.length || job.copied?.length || 0, 'change')} verified.`, 'Review', recoveryDialog, true);
       } else if (job?.phase === 'ready_to_remove') moveReview(job, savedFromCopy);
       else if (updated && destination) savedNotice(job, doneText);
       else if (updated && result.unchanged) announce('The playlist is already in that order.');
@@ -1140,16 +1142,42 @@
     const body = compact(`Save ${selection.length} ${selection.length === 1 ? "video" : "videos"} to…`), token = element('div'); body.append(token);
     const search = element('input'); search.placeholder = 'Find a playlist'; search.setAttribute('aria-label', 'Find a playlist');
     const choices = element('div', '', 'choices'); choices.append(element('p', 'Loading playlists…')); token.append(search, choices);
+    // `target` names the destination: an existing playlist's ID, or the name of a new one.
+    const saveTo = async target => {
+      if (savedQueue) return operation('PASTE', { ...target, expectedQueueId: savedQueue.id });
+      // Saving from a playlist you can edit runs as a verified move, so the
+      // result offers to remove the originals (or keep them) once copies check out.
+      if (args) return operation('TRANSFER', { ...args, kind: kind === 'copy' && snapshot?.editable ? 'move' : kind, ...target, pickerVideoId: selection[0].videoId }, kind === 'copy' && snapshot?.editable);
+      const saved = await send('QUEUE_LINKS', { items: selection, kind: 'copy' });
+      return operation('PASTE', { ...target, expectedQueueId: saved.queue.id });
+    };
     const save = async value => {
       if (navigationScope() !== capturedScope || !token.isConnected) return;
       const targetId = targetPlaylist(value); if (!targetId || targetId === sourceId) throw new Error('Choose a different destination playlist.');
-      if (savedQueue) return operation('PASTE', { targetId, expectedQueueId: savedQueue.id });
-      // Saving from a playlist you can edit runs as a verified move, so the
-      // result offers to remove the originals (or keep them) once copies check out.
-      if (args) return operation('TRANSFER', { ...args, kind: kind === 'copy' && snapshot?.editable ? 'move' : kind, targetId, pickerVideoId: selection[0].videoId }, kind === 'copy' && snapshot?.editable);
-      const saved = await send('QUEUE_LINKS', { items: selection, kind: 'copy' });
-      return operation('PASTE', { targetId, expectedQueueId: saved.queue.id });
+      return saveTo({ targetId });
     };
+    const create = button('New playlist…', () => { token.hidden = true; form.hidden = false; name.value ||= search.value.trim(); name.focus(); }, 'text new-choice');
+    search.after(create);
+    // A new playlist only needs a name. Nothing is sent before Create, and Create works once.
+    const form = element('form', '', 'new-playlist'), label = element('label', 'Name of the new playlist'), name = element('input'), problem = element('p', '', 'error');
+    form.hidden = true; form.noValidate = true; name.id = 'new-playlist-name'; name.type = 'text'; name.autocomplete = 'off'; label.htmlFor = name.id; problem.id = 'new-playlist-problem'; problem.setAttribute('role', 'alert'); problem.hidden = true;
+    form.append(label, name, problem, element('p', 'The playlist is private: only you can see it.', 'note'));
+    const unavailableCount = selection.filter(item => item.playable === false).length;
+    if (unavailableCount) form.append(element('p', `${plural(unavailableCount, 'unavailable video')} cannot be saved to it${sourceId ? ` and ${unavailableCount === 1 ? 'stays' : 'stay'} where ${unavailableCount === 1 ? 'it is' : 'they are'}` : ''}.`, 'note'));
+    const complain = text => { problem.textContent = text; problem.hidden = !text; name.setAttribute('aria-invalid', String(Boolean(text))); if (text) name.setAttribute('aria-describedby', problem.id); else name.removeAttribute('aria-describedby'); };
+    name.addEventListener('input', () => complain(''));
+    const back = button('Back', () => { form.hidden = true; token.hidden = false; create.focus(); }), submit = element('button', 'Create and save', 'text primary'), foot = element('div', '', 'footer');
+    submit.type = 'submit'; foot.append(back, submit); form.append(foot); body.append(form);
+    let submitted = false;
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      if (submitted) return;
+      const title = name.value.trim(), text = !title ? 'Enter a name.' : title.length > 150 ? `Use 150 characters or fewer. This name has ${title.length}.` : unavailableCount === selection.length ? 'None of the selected videos is available, so there is nothing to start a playlist with.' : '';
+      if (text) { complain(text); name.focus(); return; }
+      if (navigationScope() !== capturedScope) { closePanel(); return; }
+      submitted = true;
+      saveTo({ newTitle: title }).catch(report);
+    });
     const details = element('details'), input = element('input'); input.placeholder = 'Playlist URL'; input.setAttribute('aria-label', 'Playlist URL'); details.append(element('summary', 'Use a playlist link'), input, button('Save', () => save(input.value.trim()))); token.append(details); search.focus();
     try {
       const result = await send('PLAYLISTS', { videoId: selection[0].videoId }); if (!token.isConnected) return;
@@ -1172,6 +1200,7 @@
   function targetPlaylist(value) { try { return new URL(value).searchParams.get('list'); } catch { return /^(WL|LL|PL[A-Za-z0-9_-]+|UU[A-Za-z0-9_-]+|OLAK5uy_[A-Za-z0-9_-]+)$/.test(value) ? value : null; } }
   function pasteDialog() { return saveDialog(); }
   // After a save or move, offer the destination as a link that stays until dismissed.
+  function leftOutText(job) { return job?.leftOut ? ` ${plural(job.leftOut, 'unavailable video')} ${job.leftOut === 1 ? 'was' : 'were'} left out.` : ''; }
   function savedNotice(job, text, secondary = /** @type {{ text: string, action: () => any } | null} */ (null)) {
     if (job?.targetId) notice(text, `Go to ${job.targetBefore?.title || 'playlist'}`, `/playlist?list=${encodeURIComponent(job.targetId)}`, true, 'status', secondary);
     else announce(text);
@@ -1179,7 +1208,7 @@
   function moveReview(job, saved = false) {
     const count = job.items.length, noun = count === 1 ? 'video' : 'videos', source = job.sourceBefore?.title || 'this playlist';
     const body = compact(saved ? `Saved to ${job.targetBefore?.title || 'playlist'}` : 'Finish moving?');
-    body.append(element('p', saved ? `Also remove ${count === 1 ? 'this video' : `these ${count} videos`} from ${source}?` : `${count === 1 ? 'The destination copy is' : `${count} destination copies are`} verified. Remove the ${count === 1 ? 'original' : 'originals'} from ${source}?`));
+    body.append(element('p', saved ? `Also remove ${count === 1 ? 'this video' : `these ${count} videos`} from ${source}?${job.leftOut ? `${leftOutText(job)} ${job.leftOut === 1 ? 'It stays' : 'They stay'} in ${source}.` : ''}` : `${count === 1 ? 'The destination copy is' : `${count} destination copies are`} verified. Remove the ${count === 1 ? 'original' : 'originals'} from ${source}?`));
     listVideos(body, job.items);
     const foot = compactActions(body, saved ? `Remove from ${source}` : 'Remove originals', () => { panelDismiss = null; return operation('FINISH_MOVE', { jobId: job.id }); }, true);
     const capturedScope = scope, kept = saved ? `Saved to ${job.targetBefore?.title || 'playlist'}. ${count} ${noun} kept here.` : 'Copies saved. Originals kept.';
@@ -1192,6 +1221,12 @@
     const close = /** @type {HTMLElement} */ (body.querySelector('.dialog-header button')), dismiss = button('', closePanel, 'icon');
     dismiss.innerHTML = svg('close'); dismiss.setAttribute('aria-label', 'Close and keep videos here'); close.replaceWith(dismiss);
   }
+  // Where a save into a new playlist ended. Without an ID YouTube never confirmed the playlist, and
+  // nothing here can make it again: only the user can tell whether it exists.
+  function createdText(job) {
+    return job.targetId ? `“${job.created.title}” was created, but not every video in it could be checked. Originals are kept.`
+      : `YouTube did not confirm the new playlist “${job.created.title}”, so it may exist. Look for it before you save again. Originals are kept.`;
+  }
   function pendingReview(job) {
     if (job.phase === 'ready_to_remove') return moveReview(job);
     if (job.kind === 'restore') {
@@ -1199,9 +1234,13 @@
       body.append(button('Close saved operation', async () => { await send('DISMISS', { jobId: job.id }); closePanel(); notice(''); }), button('Details', () => { closePanel(); return recoveryDialog(); }));
       return;
     }
-    const removing = job.removed?.length || ['remove', 'remove_batch'].includes(job.intent?.kind);
-    const body = compact(removing ? 'Review removal' : 'Check saved videos'); body.append(element('p', removing ? 'Removal stopped before it could be fully verified. Review the saved links and backup.' : 'The last save needs checking. Originals are kept.'));
-    if (!removing && ['copy', 'move'].includes(job.kind)) body.append(button('Check again', () => operation('CHECK_OPERATION', { jobId: job.id }), 'text primary'));
+    const removing = job.removed?.length || ['remove', 'remove_batch'].includes(job.intent?.kind), unconfirmed = job.created && !job.targetId;
+    const body = compact(unconfirmed ? 'Check your playlists' : removing ? 'Review removal' : 'Check saved videos'); body.append(element('p', removing ? 'Removal stopped before it could be fully verified. Review the saved links and backup.' : job.created ? createdText(job) : 'The last save needs checking. Originals are kept.'));
+    if (job.created && !removing) {
+      const link = flyoutLink(unconfirmed ? '/feed/playlists' : `/playlist?list=${encodeURIComponent(job.targetId)}`, 'toast-link panel-link');
+      link.textContent = unconfirmed ? 'Open my playlists' : `Open ${job.created.title}`; body.append(link);
+    }
+    if (!removing && !unconfirmed && ['copy', 'move'].includes(job.kind)) body.append(button('Check again', () => operation('CHECK_OPERATION', { jobId: job.id }), 'text primary'));
     body.append(button(removing ? 'Close saved operation' : 'Keep originals and close', async () => { await send('DISMISS', { jobId: job.id }); closePanel(); notice(''); }), button('Details', () => { closePanel(); return recoveryDialog(); }));
   }
   async function recoveryDialog() {
@@ -1211,9 +1250,11 @@
       const card = element('div', '', 'saved'), items = job.items || [], actions = element('div', '', 'saved-actions');
       card.append(element('strong', `${job.kind === 'restore' ? 'Undo delete' : job.kind === 'move' ? 'Move' : job.kind === 'remove' ? 'Removal' : job.kind === 'sort' ? 'Sort' : job.restores ? 'Undo sort' : job.kind === 'reorder' ? 'Reorder' : 'Copy'} · ${plural(items.length, 'video')}`));
       card.append(element('small', `Started ${new Date(job.createdAt || job.savedAt || Date.now()).toLocaleString()}`));
-      if (job.targetId && job.kind !== 'restore') card.append(element('small', `Destination: ${job.targetBefore?.title || job.targetId}`));
-      card.append(element('small', current ? job.phase === 'ready_to_remove' ? 'Copies verified. Originals kept.' : status.busy ? 'A step is running.' : job.kind === 'restore' ? restoredText(job) : 'Stopped before completion. Review the saved videos.' : `Saved ${new Date(job.createdAt || job.savedAt || Date.now()).toLocaleString()}`));
-      if (job.error) card.append(element('p', job.error, 'error note'));
+      if (job.created && !job.targetId) card.append(element('small', `New playlist: ${job.created.title} (not confirmed; it may exist)`));
+      else if (job.targetId && job.kind !== 'restore') card.append(element('small', `Destination: ${job.targetBefore?.title || job.targetId}`));
+      card.append(element('small', current ? job.phase === 'ready_to_remove' ? 'Copies verified. Originals kept.' : status.busy ? 'A step is running.' : job.kind === 'restore' ? restoredText(job) : job.created && !job.removed?.length ? createdText(job) : 'Stopped before completion. Review the saved videos.' : `Saved ${new Date(job.createdAt || job.savedAt || Date.now()).toLocaleString()}`));
+      // An unconfirmed new playlist has said all of this already.
+      if (job.error && !(current && job.created && !job.targetId)) card.append(element('p', job.error, 'error note'));
       actions.append(button('Copy links', () => copyLinks(items)), button('Save links', () => download('saved-video-links.txt', links(items), 'text/plain')));
       // An undo's own starting point is the playlist as it was before anything was put back.
       const backup = job.kind === 'restore' ? job.targetBefore : job.sourceBefore;

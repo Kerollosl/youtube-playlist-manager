@@ -1271,3 +1271,197 @@ test('a store that fills between the two steps leaves the videos back and a reco
   // The delete's backup is still there while its undo waits for review.
   assert.equal(data.history[0].id, id); assert.equal(payload(data.history[0], 'sourceBefore').items.length, 6);
 });
+
+// Save to a new playlist. YouTube's side of `create` is played here: `creates` holds every request.
+let creates = [];
+async function withCreate(work, { answer = null, id = 'PLnew', hiddenReads = 0 } = {}) {
+  creates = []; const original = chrome.scripting.executeScript; let hidden = hiddenReads;
+  chrome.scripting.executeScript = async input => {
+    const command = input.args[0];
+    if (command.type === 'read' && command.playlistId === id && hidden-- > 0) return [{ result: { ok: false, error: 'YouTube request failed (HTTP 404).' } }];
+    if (command.type !== 'create') return original(input);
+    creates.push({ ...clone(command), journal: clone(data.activeJob) });
+    if (command.expectedFingerprint !== fingerprints) return [{ result: { ok: false, error: 'YouTube account changed. Review the operation again.', refused: true } }];
+    const made = () => { playlists[id] = { playlistId: id, title: command.title, complete: true, editable: true, canReorder: true, items: command.videoIds.map((videoId, i) => ({ ...item, videoId, setVideoId: `seed-${i}` })) }; };
+    if (answer) return answer(made);
+    made(); return [{ result: { ok: true, playlistId: id, fingerprint: fingerprints } }];
+  };
+  try { return await quickly(work); } finally { chrome.scripting.executeScript = original; }
+}
+const saveNew = (keys, extra = {}) => send({ type: 'TRANSFER', playlistId: 'WL', keys: keys.map(index => `entry-${index}`), kind: 'move', newTitle: ' Road trip ', expectedFingerprint: fingerprints, ...extra });
+const held = id => playlists[id].items.map(entry => entry.videoId);
+const vid = index => `v${String(index).padStart(10, '0')}`;
+
+test('a new playlist is journaled, created once with the first video, then filled in the selected order and verified', async () => {
+  reset(); playlists.WL.items = titled(5);
+  const result = await withCreate(() => saveNew([3, 0, 4]));
+  assert.equal(result.ok, true, result.error);
+  assert.equal(creates.length, 1);
+  const { journal, ...command } = creates[0];
+  assert.deepEqual(command, { type: 'create', title: 'Road trip', videoIds: [vid(3)], expectedFingerprint: fingerprints });
+  assert.deepEqual([journal.phase, journal.intent, journal.targetId, journal.created], ['creating', { kind: 'create', title: 'Road trip' }, undefined, { title: 'Road trip', videoId: vid(3) }]);
+  assert.deepEqual(held('PLnew'), [3, 0, 4].map(vid));
+  assert.deepEqual(edits.map(edit => edit.action.addedVideoId), [vid(0), vid(4)]);
+  assert.deepEqual([data.activeJob.phase, data.activeJob.targetId, data.activeJob.targetBefore, data.activeJob.leftOut], ['ready_to_remove', 'PLnew', { playlistId: 'PLnew', title: 'Road trip' }, 0]);
+  assert.equal(playlists.WL.items.length, 5);
+  const finished = await quickly(() => send({ type: 'FINISH_MOVE', jobId: result.job.id }));
+  assert.equal(finished.ok, true, finished.error); assert.deepEqual(order(), ['entry-1', 'entry-2']); assert.equal(creates.length, 1);
+});
+test('originals are not removed when the first video is no longer in the new playlist', async () => {
+  for (const missing of [0, 1]) {
+    reset(); playlists.WL.items = titled(3);
+    const result = await withCreate(() => saveNew([0, 1]));
+    playlists.PLnew.items.splice(missing, 1);
+    const finished = await quickly(() => send({ type: 'FINISH_MOVE', jobId: result.job.id }));
+    assert.equal(finished.ok, false); assert.match(finished.error, /destination copy is missing/);
+    assert.equal(playlists.WL.items.length, 3); assert.ok(!kinds().includes('ACTION_REMOVE_VIDEO'));
+  }
+});
+test('the playlist ID is saved before anything else is asked of YouTube', async () => {
+  reset(); playlists.WL.items = titled(2);
+  let seen = null; const original = chrome.scripting.executeScript;
+  await withCreate(async () => {
+    const inner = chrome.scripting.executeScript;
+    chrome.scripting.executeScript = async input => { if (creates.length && !seen) seen = clone(data.activeJob); return inner(input); };
+    try { return await saveNew([0, 1]); } finally { chrome.scripting.executeScript = inner; }
+  });
+  assert.equal(chrome.scripting.executeScript, original);
+  assert.deepEqual([seen.targetId, seen.intent, seen.phase], ['PLnew', null, 'copying']);
+});
+test('one selected video needs no further request, and repeats of the first are not added again', async () => {
+  for (const kind of ['copy', 'move']) {
+    reset(); playlists.WL.items = titled(4); playlists.WL.items[2].videoId = vid(1);
+    const single = await withCreate(() => saveNew([1], { kind }));
+    assert.equal(single.ok, true, single.error); assert.deepEqual(held('PLnew'), [vid(1)]); assert.equal(edits.length, 0);
+    assert.equal(single.job.phase, kind === 'move' ? 'ready_to_remove' : 'completed');
+    assert.ok(reads.some(read => read.playlistId === 'PLnew'), 'the created playlist is read, not assumed');
+    if (kind === 'move') await send({ type: 'DISMISS' });
+    const repeated = await withCreate(() => saveNew([1, 2, 3], { kind }));
+    assert.equal(repeated.ok, true, repeated.error); assert.deepEqual(held('PLnew'), [vid(1), vid(3)]); assert.deepEqual(edits.map(edit => edit.action.addedVideoId), [vid(3)]);
+  }
+});
+test('unavailable videos are left out of a new playlist and a move keeps their originals', async () => {
+  reset(); playlists.WL.items = titled(4); playlists.WL.items[0].playable = playlists.WL.items[2].playable = false;
+  const result = await withCreate(() => saveNew([0, 1, 2, 3]));
+  assert.equal(result.ok, true, result.error); assert.equal(result.job.leftOut, 2);
+  assert.deepEqual(creates[0].videoIds, [vid(1)]); assert.deepEqual(held('PLnew'), [vid(1), vid(3)]);
+  assert.equal((await quickly(() => send({ type: 'FINISH_MOVE', jobId: result.job.id }))).ok, true);
+  assert.deepEqual(order(), ['entry-0', 'entry-2']);
+  reads = []; const none = await withCreate(() => saveNew([0, 2]));
+  assert.equal(none.ok, false); assert.equal(none.error, 'No playlist was created: none of the selected videos is available.');
+  assert.equal(creates.length, 0); assert.equal(data.activeJob, null); assert.equal(none.jobId, undefined);
+});
+test('a saved Cut goes into a new playlist, leaves its unavailable video, and is used up when the move is finished', async () => {
+  reset(); playlists.WL.items = titled(3); playlists.WL.items[0].playable = false;
+  await send({ type: 'QUEUE', kind: 'move', playlistId: 'WL', keys: ['entry-0', 'entry-1', 'entry-2'], expectedFingerprint: fingerprints });
+  const result = await withCreate(() => send({ type: 'PASTE', newTitle: 'Road trip', expectedQueueId: data.queue.id }));
+  assert.equal(result.ok, true, result.error); assert.equal(result.job.phase, 'ready_to_remove'); assert.ok(data.queue);
+  assert.equal((await quickly(() => send({ type: 'FINISH_MOVE', jobId: result.job.id }))).ok, true);
+  assert.equal(data.queue, null); assert.deepEqual(order(), ['entry-0']);
+});
+test('saved links go into a new playlist, more than 500 of them, with one create and no loss of order', async () => {
+  reset(); const items = titled(520);
+  const queued = await send({ type: 'QUEUE_LINKS', kind: 'copy', items: [{ ...items[519], videoId: 'zzzzzzzzzzz', playable: false }, ...items] });
+  const result = await withCreate(() => send({ type: 'PASTE', newTitle: 'Road trip', expectedQueueId: queued.queue.id }));
+  assert.equal(result.ok, true, result.error); assert.equal(result.job.phase, 'completed'); assert.equal(result.job.leftOut, 1);
+  assert.equal(creates.length, 1); assert.deepEqual(creates[0].videoIds, [vid(0)]);
+  assert.deepEqual(held('PLnew'), items.map(entry => entry.videoId));
+  assert.equal(data.history[0].created.title, 'Road trip'); assert.equal(data.history[0].targetId, 'PLnew');
+});
+for (const [name, answer, exists] of [
+  ['the answer is lost', made => { made(); return [{ result: { ok: false, error: 'YouTube request interrupted; outcome is unknown. Refresh before retrying.' } }]; }, true],
+  ['the answer names no playlist', () => [{ result: { ok: false, error: 'Playlist creation outcome is unknown. Check your playlists before retrying.' } }], false],
+  ['the page goes away', () => { throw new Error('Frame was removed.'); }, false]
+]) test(`when ${name}, a new playlist is never asked for again`, async () => {
+  reset(); playlists.WL.items = titled(3); const wl = order();
+  await withCreate(async () => {
+    const result = await saveNew([0, 1]);
+    assert.equal(result.ok, false); assert.equal(result.jobId, data.activeJob.id);
+    assert.equal(result.error, 'YouTube did not confirm the new playlist “Road trip”, so it may exist. Check your playlists before saving again. No originals were removed.');
+    const saved = clone(data.activeJob);
+    assert.deepEqual([saved.phase, saved.intent, saved.targetId], ['interrupted', { kind: 'create', title: 'Road trip' }, undefined]);
+    // Check again, a second press, Finish: each is refused, before and after a worker restart.
+    for (const type of ['CHECK_OPERATION', 'TRANSFER', 'FINISH_MOVE', 'CHECK_OPERATION']) {
+      const again = await (type === 'TRANSFER' ? saveNew([0, 1]) : send({ type, jobId: saved.id }));
+      assert.equal(again.ok, false); assert.deepEqual(data.activeJob, saved);
+      if (type === 'CHECK_OPERATION') assert.match(again.error, /may exist/);
+      if (type === 'TRANSFER') assert.match(again.error, /Review or stop the saved operation/);
+    }
+    assert.equal((await send({ type: 'DISMISS', jobId: saved.id })).ok, true);
+    assert.equal(data.history[0].created.title, 'Road trip');
+  }, { answer });
+  assert.equal(creates.length, 1); assert.equal(edits.length, 0); assert.deepEqual(order(), wl); assert.equal('PLnew' in playlists, exists);
+});
+test('a worker that dies while creating leaves a journal that never creates again', async () => {
+  reset(); playlists.WL.items = titled(3);
+  let journal; await withCreate(() => saveNew([0, 1]), { answer: made => { journal = clone(data); made(); return [{ result: { ok: true, playlistId: 'PLnew' } }]; } });
+  data = journal; assert.equal(data.activeJob.phase, 'creating');
+  await withCreate(async () => {
+    assert.match((await send({ type: 'CHECK_OPERATION', jobId: data.activeJob.id })).error, /may exist/);
+    assert.equal((await saveNew([0, 1])).ok, false);
+  });
+  assert.equal(creates.length, 0);
+});
+test('a refused create says so, changes nothing, and leaves no operation behind', async () => {
+  const { id, undo } = await deleted([2]);
+  const result = await withCreate(() => saveNew([0, 1]), { answer: () => [{ result: { ok: false, error: 'YouTube rejected the request (400). Refresh before retrying.', refused: true } }] });
+  assert.equal(result.ok, false); assert.equal(result.error, 'No playlist was created: YouTube rejected the request (400). Refresh before retrying.'); assert.equal(result.jobId, undefined);
+  assert.equal(data.activeJob, null); assert.equal(data.history.length, 1); assert.deepEqual(data.undoSort, undo); assert.equal(creates.length, 1);
+  assert.ok(Object.keys(data).filter(key => key.startsWith('job-payload:')).every(key => key.startsWith(`job-payload:${id}:`)));
+  // Trying again is then an ordinary save.
+  assert.equal((await withCreate(() => saveNew([0, 1]))).ok, true); assert.equal(creates.length, 1);
+});
+test('a new playlist that YouTube shows late is waited for, and one it never shows stops safely', async () => {
+  reset(); playlists.WL.items = titled(3);
+  const late = await withCreate(() => saveNew([0, 1]), { hiddenReads: 3 });
+  assert.equal(late.ok, true, late.error); assert.deepEqual(held('PLnew'), [vid(0), vid(1)]);
+  reset(); playlists.WL.items = titled(3);
+  const never = await withCreate(() => saveNew([0, 1]), { hiddenReads: Infinity });
+  assert.equal(never.ok, false); assert.match(never.error, /“Road trip” was created, but YouTube does not show it/);
+  assert.equal(creates.length, 1); assert.equal(edits.length, 0); assert.equal(playlists.WL.items.length, 3);
+  assert.deepEqual([data.activeJob.phase, data.activeJob.targetId, data.activeJob.intent], ['interrupted', 'PLnew', null]);
+  // Checking later only reads. With one of two videos in it, it is still not a finished copy.
+  const check = await send({ type: 'CHECK_OPERATION', jobId: data.activeJob.id });
+  assert.equal(check.ok, false); assert.match(check.error, /destination copy is missing/);
+  playlists.PLnew.items.push({ ...item, videoId: vid(1), setVideoId: 'by-hand' });
+  const later = await send({ type: 'CHECK_OPERATION', jobId: data.activeJob.id });
+  assert.equal(later.ok, true, later.error); assert.equal(later.job.phase, 'ready_to_remove'); assert.equal(creates.length, 1); assert.equal(edits.length, 0);
+});
+test('a full store before the create sends nothing; one right after it still reports the playlist', async () => {
+  reset(); playlists.WL.items = titled(3);
+  const before = await withCreate(() => withFullStore(update => Boolean(update.activeJob), () => saveNew([0, 1])));
+  assert.equal(before.error, STORAGE_FULL_TEXT); assert.equal(creates.length, 0); assert.equal(data.activeJob, undefined);
+  const after = await withCreate(() => withFullStore(update => creates.length && update.activeJob, () => saveNew([0, 1])));
+  assert.equal(after.ok, false); assert.match(after.error, /“Road trip” was created with its first video, but the extension could not save that/); assert.equal(after.jobId, data.activeJob.id);
+  // What did get stored still says the playlist may exist, so nothing creates it again.
+  assert.deepEqual([data.activeJob.phase, data.activeJob.intent.kind, data.activeJob.targetId], ['creating', 'create', undefined]);
+  assert.match((await send({ type: 'CHECK_OPERATION', jobId: data.activeJob.id })).error, /may exist/); assert.equal(edits.length, 0); assert.equal(creates.length, 1);
+});
+test('a new playlist needs a usable name, no other destination, and the same account', async () => {
+  reset(); playlists.WL.items = titled(2);
+  await withCreate(async () => {
+    for (const [extra, pattern] of [[{ newTitle: '   ' }, /1 to 150/], [{ newTitle: 'x'.repeat(151) }, /1 to 150/], [{ newTitle: null }, /1 to 150/], [{ targetId: 'PLtarget' }, /Unsupported/], [{ expectedFingerprint: 'account-b' }, /account changed/]]) {
+      const result = await saveNew([0], extra); assert.equal(result.ok, false); assert.match(result.error, pattern);
+    }
+    assert.equal((await send({ type: 'REMOVE', playlistId: 'WL', keys: ['entry-0'], newTitle: 'x', expectedFingerprint: fingerprints })).ok, false);
+    assert.equal(creates.length, 0); assert.equal(edits.length, 0); assert.equal(data.activeJob, undefined);
+    assert.equal((await saveNew([0], { newTitle: ` ${'x'.repeat(150)} ` })).ok, true);
+  });
+});
+test('a save into a new playlist can be stopped between batches and says which playlist it made', async () => {
+  reset(); playlists.WL.items = titled(60);
+  const result = await withCreate(() => withEdits(async (_, pass) => { await send({ type: 'STOP', jobId: data.activeJob.id }); return pass(); }, () => saveNew(Array.from({ length: 60 }, (_, i) => i))));
+  assert.equal(result.stopped, true, result.error); assert.deepEqual(held('PLnew'), Array.from({ length: 50 }, (_, i) => vid(i)));
+  assert.deepEqual([data.activeJob.phase, data.activeJob.targetId, data.activeJob.copied.length], ['stopped', 'PLnew', 50]); assert.equal(playlists.WL.items.length, 60);
+});
+test('a new playlist that opens without its first video is not reported as saved', async () => {
+  // YouTube may accept the create yet leave out a video it no longer has. Nothing says so but a read.
+  const answer = made => { made(); playlists.PLnew.items = []; return [{ result: { ok: true, playlistId: 'PLnew' } }]; };
+  for (const kind of ['copy', 'move']) {
+    reset(); playlists.WL.items = titled(2);
+    const result = await withCreate(() => saveNew([0], { kind }), { answer });
+    assert.equal(result.ok, false); assert.match(result.error, /does not show it with its first video yet/);
+    assert.deepEqual([data.activeJob.phase, data.activeJob.targetId], ['interrupted', 'PLnew']); assert.equal(creates.length, 1); assert.equal(edits.length, 0);
+    assert.equal((await send({ type: 'CHECK_OPERATION', jobId: result.jobId })).ok, false); assert.equal(playlists.WL.items.length, 2);
+  }
+});

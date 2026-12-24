@@ -170,7 +170,9 @@ export async function reorderItems(job, plan, io) {
 export async function copyItems(job, io) {
   const baseline = counts(job.targetBefore.items);
   const toAdd = (items, planned) => items.filter(item => !baseline[item.videoId] && !planned.has(item.videoId) && planned.add(item.videoId));
-  const plannedBefore = new Set();
+  // A new playlist was created with its first video already in it, so that one is not sent again.
+  // Its baseline is still empty: every check that counts copies counts that video like the others.
+  const plannedBefore = new Set(job.created ? [job.created.videoId] : []);
   let processed = 0;
   for (const batch of chunks(job.items)) {
     await io.beforeBatch?.();

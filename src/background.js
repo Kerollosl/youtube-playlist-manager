@@ -40,8 +40,8 @@ async function savedProbe() {
 
 async function api(tabId, command, timings) {
   const tab = await chrome.tabs.get(tabId);
-  if (!tab.url?.startsWith('https://www.youtube.com/')) throw new Error('Open a YouTube tab first.');
-  if (command.type === 'edit') {
+  if (!tab.url?.startsWith('https://www.youtube.com/')) throw Object.assign(new Error('Open a YouTube tab first.'), { refused: true });
+  if (['edit', 'create'].includes(command.type)) {
     const wait = Math.max(0, 600 - (Date.now() - lastEditAt));
     if (wait) await measure(timings, 'throttle', () => new Promise(resolve => setTimeout(resolve, wait)));
     lastEditAt = Date.now();
@@ -61,8 +61,40 @@ async function save(job) {
 
 async function archive(job) {
   const { queue } = /** @type {Record<string, any>} */ (await chrome.storage.local.get('queue'));
-  const clearCut = job.phase === 'completed' && job.kind === 'move' && queue?.kind === 'move' && queue.sourceId === job.sourceId && JSON.stringify(queue.items.map(item => item.setVideoId)) === JSON.stringify(job.items.map(item => item.setVideoId));
+  // `queueId` covers a Cut whose unavailable videos were left out of a new playlist.
+  const clearCut = job.phase === 'completed' && job.kind === 'move' && queue?.kind === 'move' && queue.sourceId === job.sourceId && (job.queueId && job.queueId === queue.id || JSON.stringify(queue.items.map(item => item.setVideoId)) === JSON.stringify(job.items.map(item => item.setVideoId)));
   return measure(job.timings, 'storage', () => archiveJob(chrome.storage.local, job, clearCut));
+}
+
+const unconfirmed = title => `YouTube did not confirm the new playlist “${title}”, so it may exist. Check your playlists before saving again. No originals were removed.`;
+// Makes the playlist a save goes into, with the first video in it: the reader does not recognise an
+// empty playlist in every language. The request is journaled first and sent once. Nothing resends
+// it: without a clear answer the journal keeps saying that the playlist may exist.
+async function createPlaylist(tabId, job) {
+  const { title, videoId } = job.created, io = makeIO(tabId, job);
+  Object.assign(job, { phase: 'creating', intent: { kind: 'create', title } });
+  await save(job);
+  let made;
+  try { made = await api(tabId, { type: 'create', title, videoIds: [videoId], expectedFingerprint: job.fingerprint }, job.timings); }
+  catch (/** @type {any} */ error) {
+    if (!error.refused) throw new Error(unconfirmed(title));
+    await discardJob(chrome.storage.local, job);
+    throw new Error(`No playlist was created: ${error.message}`);
+  }
+  // Before anything else, the journal learns which playlist it is. It held nothing before this
+  // operation, so the check before originals are removed asks for the first video as well.
+  Object.assign(job, { targetId: made.playlistId, intent: null, phase: 'copying',
+    targetBefore: { playlistId: made.playlistId, title, complete: true, editable: true, fingerprint: job.fingerprint, items: [] } });
+  try { await save(job); } catch { throw new Error(`“${title}” was created with its first video, but the extension could not save that. Nothing else was saved and no originals were removed. Check your playlists before saving again.`); }
+  // YouTube may need a moment before it shows a new playlist.
+  for (const delay of [0, 500, 1000, 2000, 4000]) {
+    if (delay) await io.wait(delay);
+    try {
+      const target = await io.read(job.targetId);
+      if (target.complete === true && target.editable && target.items.some(item => item.videoId === videoId)) return;
+    } catch (/** @type {any} */ error) { if (/account changed/.test(error.message)) throw error; }
+  }
+  throw new Error(`“${title}” was created, but YouTube does not show it with its first video yet. Nothing else was saved and no originals were removed.`);
 }
 
 async function run(message) {
@@ -130,7 +162,7 @@ async function run(message) {
   if (message.type === 'QUEUE_LINKS') {
     if (message.kind !== 'copy' || !Array.isArray(message.items) || !message.items.length || message.items.length > 5000 || message.items.some(item => !/^[A-Za-z0-9_-]{11}$/.test(item.videoId || ''))) throw new Error('Select valid videos to copy.');
     const account = await api(message.tabId, { type: 'account' });
-    const items = message.items.map((item, index) => ({ setVideoId: `link-${index}`, videoId: item.videoId, title: String(item.title || '').slice(0,500) }));
+    const items = message.items.map((item, index) => ({ setVideoId: `link-${index}`, videoId: item.videoId, title: String(item.title || '').slice(0,500), ...(item.playable === false ? { playable: false } : {}) }));
     const queue = { id: crypto.randomUUID(), kind: 'copy', sourceId: null, fingerprint: account.fingerprint, items, sourceBefore: null, savedAt: Date.now() };
     await chrome.storage.local.set({ queue });
     return { queue };
@@ -168,6 +200,7 @@ async function run(message) {
       if (!activeJob || !['copy', 'move'].includes(activeJob.kind)) throw new Error('There is no saved copy or move to check.');
       if (message.jobId && message.jobId !== activeJob.id) throw new Error('The saved operation changed.');
       if (activeJob.removed?.length || ['remove', 'remove_batch'].includes(activeJob.intent?.kind)) throw new Error('Removal already started. Review the saved operation.');
+      if (activeJob.created && !activeJob.targetId) throw new Error(unconfirmed(activeJob.created.title));
       const destination = await read(message.tabId, activeJob.targetId, activeJob.items[0]?.videoId, activeJob.fingerprint, timings);
       assertCopied(activeJob, destination);
       const actual = counts(destination.items), baseline = counts(activeJob.targetBefore.items), added = addedCounts(activeJob);
@@ -284,7 +317,10 @@ async function run(message) {
     }
     if (!['PASTE', 'TRANSFER', 'REMOVE', 'SORT', 'REORDER'].includes(message.type)) throw new Error('Unsupported command.');
     if (message.type === 'TRANSFER' && message.pickerVideoId !== undefined && !validVideo(message.pickerVideoId)) throw new Error('Invalid video ID for playlist lookup.');
-    const pasted = message.type === 'PASTE';
+    const pasted = message.type === 'PASTE', creating = message.newTitle !== undefined;
+    const title = creating && typeof message.newTitle === 'string' ? message.newTitle.trim() : '';
+    if (creating && (!['PASTE', 'TRANSFER'].includes(message.type) || message.targetId !== undefined)) throw new Error('Unsupported command.');
+    if (creating && (!title || title.length > 150)) throw new Error('No playlist was created: its name needs 1 to 150 characters.');
     if (pasted && !queue) throw new Error('Copy or cut videos first.');
     if (pasted && message.expectedQueueId !== queue.id) throw new Error('The saved selection changed. Review Paste again.');
     const sourceId = pasted ? queue.sourceId : message.playlistId;
@@ -300,7 +336,7 @@ async function run(message) {
       fingerprint = queue.fingerprint;
     } else {
       if (!validPlaylist(sourceId)) throw new Error('No valid source playlist.');
-      if (message.type === 'TRANSFER' && validVideo(message.pickerVideoId)) {
+      if (message.type === 'TRANSFER' && !creating && validVideo(message.pickerVideoId)) {
         if (!validPlaylist(message.targetId) || message.targetId === sourceId) throw new Error('Choose a different destination playlist.');
         // Both preflights are fresh reads. Wait for both to settle before
         // releasing the operation lock, even if one fails its account checks.
@@ -332,18 +368,31 @@ async function run(message) {
       if (message.expectedOrder !== undefined && JSON.stringify(message.expectedOrder) !== JSON.stringify(source.items.map(item => item.setVideoId))) throw new Error('The playlist order changed. Review sorting again.');
       placement = sortPlan(source, message.keys, message.sortBy, message.descending);
     }
+    // YouTube may refuse a video it marks unavailable. A new playlist starts without those, and since
+    // they are not part of the job, a move leaves their originals alone.
+    const selectedCount = items.length;
+    if (creating) {
+      items = items.filter(item => item.videoId && item.playable !== false);
+      if (!items.length) throw new Error('No playlist was created: none of the selected videos is available.');
+    }
     if (archiveStoppedCopy) await archive({ ...activeJob, phase: 'stopped' });
     job = { id: crypto.randomUUID(), kind, sourceId, fingerprint, sourceBefore: source || queue?.sourceBefore, items, copied: [], removed: [], intent: null, phase: 'starting', createdAt: Date.now(), timings };
     running.jobId = job.id;
     if (kind === 'copy' || kind === 'move') {
-      if (!validPlaylist(message.targetId) || message.targetId === sourceId) throw new Error('Choose a different destination playlist.');
-      const target = prefetchedTarget || await read(message.tabId, message.targetId, items[0]?.videoId, fingerprint, timings);
-      assertAccount(target, fingerprint);
-      if (!target.editable) throw new Error('The destination playlist is not editable.');
-      job.targetId = message.targetId;
-      job.targetBefore = target;
-      job.phase = 'copying';
-      await save(job);
+      if (pasted) job.queueId = queue.id;
+      if (creating) {
+        Object.assign(job, { created: { title, videoId: items[0].videoId }, leftOut: selectedCount - items.length });
+        await createPlaylist(message.tabId, job);
+      } else {
+        if (!validPlaylist(message.targetId) || message.targetId === sourceId) throw new Error('Choose a different destination playlist.');
+        const target = prefetchedTarget || await read(message.tabId, message.targetId, items[0]?.videoId, fingerprint, timings);
+        assertAccount(target, fingerprint);
+        if (!target.editable) throw new Error('The destination playlist is not editable.');
+        job.targetId = message.targetId;
+        job.targetBefore = target;
+        job.phase = 'copying';
+        await save(job);
+      }
       await copyItems(job, makeIO(message.tabId, job));
       if (kind === 'move') { job.phase = 'ready_to_remove'; await save(job); }
       else { job.phase = 'completed'; await archive(job); }
@@ -382,7 +431,9 @@ async function run(message) {
         error.jobId = job.id;
         throw error;
       }
-      job.phase = error.code === 'STOPPED' ? 'stopped' : 'interrupted'; job.error = error.message; await save(job);
+      job.phase = error.code === 'STOPPED' ? 'stopped' : 'interrupted'; job.error = error.message;
+      // Where a playlist was created, that is what must be reported, even if the store is full.
+      try { await save(job); } catch (saveError) { if (!job.created) throw saveError; }
       if (error.code === 'STOPPED') return { job, stopped: true };
       error.jobId = job.id;
     }
