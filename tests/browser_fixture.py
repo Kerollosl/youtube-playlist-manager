@@ -66,7 +66,10 @@ class BrowserFixture(unittest.TestCase):
                     self.assertGreaterEqual(menu['y'], 0)
                     self.assertGreaterEqual(menu['x'], 0)
                     self.assertLessEqual(menu['x'] + menu['width'], width)
-                    self.assertTrue(page.get_by_role('menuitem', name='Copy selection', exact=False).is_visible())
+                    self.assertTrue(page.get_by_role('menuitem', name='Move to another playlist', exact=False).is_visible())
+                    self.assertEqual(page.get_by_role('menuitem', name='Copy links', exact=False).count(), 1 if width <= 600 else 0)
+                    self.assertEqual(page.locator('.bar [data-action=links]').is_visible(), width > 600)
+                    self.assertTrue(page.locator('[data-action=delete]').is_visible())
                     for removed in ('Select all', 'Deselect all', 'Copy video links', 'Save to playlist', 'Saved operations', 'Performance'):
                         self.assertEqual(page.get_by_role('menuitem', name=removed, exact=False).count(), 0)
                     self.assertFalse(errors, errors)
@@ -98,8 +101,11 @@ class BrowserFixture(unittest.TestCase):
         page.locator('[data-action=menu]').click()
         # Actions that need a selection are left out until there is one.
         page.get_by_role('menuitem', name='Sort playlist', exact=False).wait_for()
-        for absent in ('YT Summary', 'NotebookLM', 'Copy selection', 'Cut selection', 'Move in this playlist', 'Delete from playlist'):
+        for absent in ('YT Summary', 'NotebookLM', 'Move to another playlist', 'Move in this playlist'):
             self.assertEqual(page.get_by_role('menuitem', name=absent, exact=False).count(), 0)
+        for action in ('save', 'delete', 'links'):
+            self.assertTrue(page.locator(f'[data-action={action}]').is_hidden())
+        expect(page.locator('.hint')).to_be_visible()
         page.keyboard.press('Escape')
         for count in (1, 3):
             for index in range(count):
@@ -175,7 +181,7 @@ class BrowserFixture(unittest.TestCase):
         expect(page.locator('.panel')).to_contain_text('1 selected video will move.')
         page.keyboard.press('Escape')
         page.locator('[data-action=menu]').click()
-        page.get_by_role('menuitem', name='Copy selection', exact=False).click()
+        page.keyboard.press('Control+Shift+c')
         expect(page.locator('.toast')).to_contain_text('1 video ready to copy to another playlist.')
         self.assertEqual(page.locator('.count').get_attribute('title'), '1 video ready to copy')
         page.locator('[data-action=menu]').click()
@@ -184,7 +190,7 @@ class BrowserFixture(unittest.TestCase):
         page.locator('.yt-multiselect-checkbox').nth(0).press('Space')
         page.locator('.yt-multiselect-checkbox').nth(1).press('Space')
         page.locator('[data-action=menu]').click()
-        page.get_by_role('menuitem', name='Copy selection', exact=False).click()
+        page.keyboard.press('Control+Shift+c')
         expect(page.locator('.toast')).to_contain_text('2 videos ready to copy to another playlist.')
         page.evaluate('fixtureStorage.history = [{id: "past", kind: "remove", createdAt: Date.now(), items: [fixtureItems[0]]}]; fixtureStorage.queue = null')
         page.evaluate('''() => { const original = chrome.runtime.sendMessage; chrome.runtime.sendMessage = message => message.type === 'SORT' ? Promise.resolve({ok: false, error: 'Storage is full. Clear the operation history, then try again.'}) : original(message); }''')
@@ -483,7 +489,7 @@ class BrowserFixture(unittest.TestCase):
         self.assertEqual(self.checked_rows(page), ['four'])
         expect(page.locator('.toast')).to_have_text('1 unavailable video selected.')
         menu.click()
-        self.assertTrue(page.get_by_role('menuitem', name='Delete from playlist', exact=False).is_enabled())
+        self.assertTrue(page.locator('[data-action=delete]').is_enabled())
         page.get_by_role('menuitem', name='Invert selection', exact=False).click()
         self.assertEqual(self.checked_rows(page), ['one', 'two', 'three', 'five'])
         page.locator('[data-action=all]').click()
@@ -519,8 +525,8 @@ class BrowserFixture(unittest.TestCase):
         self.assertEqual(self.selection_matches_rows(page), ['one', 'two'])
         # Nothing can be deleted or moved from rows that are not the playlist's entries.
         menu.click()
-        for item in ('Delete from playlist', 'Cut selection', 'Move in this playlist'):
-            entry = page.get_by_role('menuitem', name=item, exact=False)
+        for item in ('Delete from playlist', 'Move to another playlist', 'Move in this playlist'):
+            entry = page.locator('[data-action=delete]') if item.startswith('Delete') else page.get_by_role('menuitem', name=item, exact=False)
             expect(entry).to_be_disabled()
             self.assertIn('Refresh YouTube: this page no longer matches the playlist', entry.get_attribute('aria-label'))
         page.keyboard.press('Escape')
@@ -533,7 +539,7 @@ class BrowserFixture(unittest.TestCase):
         rows.nth(0).click(); rows.nth(3).click(modifiers=['Shift'])
         self.assertEqual(self.selection_matches_rows(page), ['one', 'two', 'three', 'four'])
         menu.click()
-        expect(page.get_by_role('menuitem', name='Delete from playlist', exact=False)).to_be_disabled()
+        expect(page.locator('[data-action=delete]')).to_be_disabled()
         page.keyboard.press('Escape')
         # Rows that are not the playlist's entries cannot be dragged to a new place as a group either.
         started = page.evaluate("""() => {
@@ -599,7 +605,7 @@ class BrowserFixture(unittest.TestCase):
     def test_delete_after_a_pick_carries_what_the_pick_promised(self):
         page = self.open_page()
         menu = page.locator('[data-action=menu]')
-        delete = lambda: (menu.click(), page.get_by_role('menuitem', name='Delete from playlist', exact=False).click())
+        delete = lambda: (menu.click(), page.locator('[data-action=delete]').click())
         # Videos one, three and five are the same video; four is unavailable.
         self.reopen_with(page, 'fixtureItems[2].videoId = fixtureItems[4].videoId = fixtureItems[0].videoId; fixtureItems[3].playable = false')
         menu.click()
@@ -626,7 +632,7 @@ class BrowserFixture(unittest.TestCase):
         page.locator('ytd-playlist-video-renderer').nth(0).click()
         expect(page.locator('.toast')).to_be_hidden()
         menu.click()
-        page.get_by_role('menuitem', name='Delete from playlist', exact=False).click()
+        page.locator('[data-action=delete]').click()
         panel = page.locator('.panel')
         expect(panel).to_contain_text('Permanently remove from')
         self.assertNotIn('nothing is deleted', panel.inner_text())
@@ -640,7 +646,7 @@ class BrowserFixture(unittest.TestCase):
         rows = page.locator('ytd-playlist-video-renderer')
         rows.nth(4).click(); rows.nth(4).click()
         menu.click()
-        page.get_by_role('menuitem', name='Delete from playlist', exact=False).click()
+        page.locator('[data-action=delete]').click()
         self.assertNotIn('nothing is deleted', panel.inner_text())
         panel.get_by_role('button', name='Delete 2', exact=True).click()
         expect(rows).to_have_count(3)
@@ -652,7 +658,7 @@ class BrowserFixture(unittest.TestCase):
         menu.click()
         page.get_by_role('menuitem', name='Select 1 unavailable video', exact=False).click()
         menu.click()
-        page.get_by_role('menuitem', name='Delete from playlist', exact=False).click()
+        page.locator('[data-action=delete]').click()
         expect(page.locator('.panel')).to_contain_text('If any of these is available again by now, nothing is deleted.')
         # The video comes back (a private video made public again) before the delete is confirmed.
         page.evaluate('fixtureItems[3].playable = true')
@@ -911,8 +917,10 @@ class BrowserFixture(unittest.TestCase):
         for item, heading in (('Sort playlist', 'Sort playlist'), ('Move in this playlist', None), ('Delete from playlist', None)):
             with self.subTest(item=item):
                 if heading is None: page.locator('.yt-multiselect-checkbox').first.press('Space')
-                page.locator('[data-action=menu]').click()
-                page.get_by_role('menuitem', name=item, exact=False).press('Enter')
+                if item.startswith('Delete'): page.locator('[data-action=delete]').press('Enter')
+                else:
+                    page.locator('[data-action=menu]').click()
+                    page.get_by_role('menuitem', name=item, exact=False).press('Enter')
                 cancel = page.locator('.panel').get_by_role('button', name='Cancel', exact=True)
                 cancel.focus()
                 page.keyboard.press('Enter')
@@ -925,7 +933,7 @@ class BrowserFixture(unittest.TestCase):
                 page = self.open_page(width)
                 page.locator('.yt-multiselect-checkbox').first.press('Space')
                 page.locator('[data-action=menu]').click()
-                page.get_by_role('menuitem', name='Copy selection', exact=False).click()
+                page.keyboard.press('Control+Shift+c')
                 toast = page.locator('.toast')
                 expect(toast).to_contain_text('1 video ready to copy to another playlist.')
                 box = toast.bounding_box()
@@ -954,7 +962,7 @@ class BrowserFixture(unittest.TestCase):
         page.evaluate('document.querySelector(".summary").append(document.createElement("div"))')
         page.wait_for_timeout(250)
         self.assertTrue(page.evaluate('window.menuNode.isConnected'))
-        page.get_by_role('menuitem', name='Copy selection', exact=False).click()
+        page.keyboard.press('Control+Shift+c')
         expect(page.locator('.toast')).to_contain_text('ready to copy')
         self.assertFalse(page.locator('.yt-multiselect-checkbox').first.is_checked())
         page.locator('.yt-multiselect-checkbox').first.press('Space')
@@ -967,8 +975,8 @@ class BrowserFixture(unittest.TestCase):
         page.locator('ytd-playlist-video-renderer').first.click()
         page.evaluate('window.fixtureReadReady = true')
         page.locator('[data-action=menu]').click()
-        page.get_by_role('menuitem', name='Cut selection', exact=False).wait_for()
-        expect(page.get_by_role('menuitem', name='Cut selection', exact=False)).to_be_enabled()
+        page.get_by_role('menuitem', name='Move to another playlist', exact=False).wait_for()
+        expect(page.get_by_role('menuitem', name='Move to another playlist', exact=False)).to_be_enabled()
         self.assertEqual(page.locator('.yt-multiselect-checkbox:checked').count(), 1)
         page.keyboard.press('Escape')
         page.locator('ytd-playlist-video-renderer').nth(2).click(modifiers=['Shift'])
@@ -977,23 +985,24 @@ class BrowserFixture(unittest.TestCase):
         page = self.open_page(scenario='reader-recovery')
         page.locator('ytd-playlist-video-renderer').first.click()
         page.locator('[data-action=menu]').click()
-        self.assertTrue(page.get_by_role('menuitem', name='Cut selection', exact=False).is_disabled())
+        self.assertTrue(page.get_by_role('menuitem', name='Move to another playlist', exact=False).is_disabled())
         page.keyboard.press('Escape')
         page.get_by_role('button', name='Details', exact=True).click()
         page.get_by_role('button', name='Check playlist reader', exact=True).click()
         page.get_by_text('Watch later: Complete', exact=False).wait_for()
         page.keyboard.press('Escape')
         page.locator('[data-action=menu]').click()
-        for action in ('Cut selection', 'Move in this playlist', 'Delete from playlist'):
+        for action in ('Move to another playlist', 'Move in this playlist'):
             self.assertTrue(page.get_by_role('menuitem', name=action, exact=False).is_enabled())
+        self.assertTrue(page.locator('[data-action=delete]').is_enabled())
     def test_keyboard_menu_dialog_and_focus_restore(self):
         page = self.open_page(390)
         page.locator('.yt-multiselect-checkbox').first.press('Space')
         page.locator('[data-action=menu]').click()
         page.keyboard.press('End')
-        self.assertIn('Delete', page.evaluate('document.querySelector("#yt-multiselect-tools").shadowRoot.activeElement.textContent'))
+        self.assertIn('Invert selection', page.evaluate('document.querySelector("#yt-multiselect-tools").shadowRoot.activeElement.textContent'))
         page.keyboard.press('Home')
-        self.assertIn('Move in this playlist', page.evaluate('document.querySelector("#yt-multiselect-tools").shadowRoot.activeElement.textContent'))
+        self.assertIn('Move to another playlist', page.evaluate('document.querySelector("#yt-multiselect-tools").shadowRoot.activeElement.textContent'))
         page.keyboard.press('Escape')
         self.assertEqual(page.evaluate('document.querySelector("#yt-multiselect-tools").shadowRoot.activeElement.dataset.action'), 'menu')
         page.locator('[data-action=menu]').click()
@@ -1007,6 +1016,22 @@ class BrowserFixture(unittest.TestCase):
             self.assertTrue(page.evaluate('document.querySelector("#yt-multiselect-tools").shadowRoot.activeElement.closest(".dialog") !== null'))
         page.keyboard.press('Escape')
         self.assertEqual(page.evaluate('document.querySelector("#yt-multiselect-tools").shadowRoot.activeElement.dataset.action'), 'menu')
+    def test_move_to_another_playlist_picks_directly_and_confirms_removal(self):
+        page = self.open_page()
+        page.locator('.yt-multiselect-checkbox').first.press('Space')
+        page.locator('[data-action=menu]').click()
+        page.get_by_role('menuitem', name='Move to another playlist', exact=False).click()
+        expect(page.locator('.panel h2')).to_have_text('Move 1 video to…')
+        page.locator('.panel').get_by_role('button', name='Research notes', exact=True).click()
+        expect(page.locator('.panel h2')).to_have_text('Finish moving?')
+        self.assertEqual(page.locator('ytd-playlist-video-renderer').count(), 5)
+        # Until it is finished, the bar offers the review instead of another save.
+        page.keyboard.press('Escape')
+        expect(page.locator('[data-action=save]')).to_have_text('Review')
+        page.locator('[data-action=save]').click()
+        page.get_by_role('button', name='Remove originals', exact=True).click()
+        expect(page.locator('ytd-playlist-video-renderer')).to_have_count(4)
+        expect(page.locator('[data-action=save]')).to_be_hidden()
     def test_reopening_selection_starts_empty_and_resets_shift_anchor(self):
         for exit_control in ('[data-action=close]', '#yt-multiselect-toggle'):
             with self.subTest(exit_control=exit_control):
@@ -1022,7 +1047,7 @@ class BrowserFixture(unittest.TestCase):
                 page.locator('ytd-playlist-video-renderer').nth(2).click(modifiers=['Shift'])
                 self.assertEqual(page.locator('.yt-multiselect-checkbox:checked').count(), 1)
                 page.locator('[data-action=menu]').click()
-                page.get_by_role('menuitem', name='Delete from playlist', exact=False).click()
+                page.locator('[data-action=delete]').click()
                 expect(page.get_by_role('button', name='Delete 1', exact=True)).to_be_visible()
                 page.close()
     def test_navigation_clears_occurrences_and_deactivation_restores_native_rows(self):
@@ -1044,7 +1069,7 @@ class BrowserFixture(unittest.TestCase):
         page = self.open_page()
         page.locator('ytd-playlist-video-renderer').first.click()
         page.locator('[data-action=menu]').click()
-        page.get_by_role('menuitem', name='Delete from playlist', exact=False).click()
+        page.locator('[data-action=delete]').click()
         page.keyboard.press('Escape')
         self.assertEqual(page.locator('.yt-multiselect-checkbox:checked').count(), 1)
         page.evaluate('''() => {
@@ -1092,7 +1117,7 @@ class BrowserFixture(unittest.TestCase):
         page.keyboard.press('Escape')
         page.locator('.yt-multiselect-checkbox').first.press('Space')
         page.locator('[data-action=menu]').click()
-        page.get_by_role('menuitem', name='Delete from playlist', exact=False).click()
+        page.locator('[data-action=delete]').click()
         page.get_by_role('button', name='Delete 1', exact=True).click()
         page.wait_for_function('document.querySelectorAll("ytd-playlist-video-renderer").length === 4', timeout=3000)
     def test_save_prompt_remove_runs_the_verified_removal_without_dismissing(self):
@@ -1280,7 +1305,7 @@ class BrowserFixture(unittest.TestCase):
                 self.assertTrue(page.locator('[data-action=save]').is_enabled())
                 # There is no signed-in context in this synthetic page; edits fail closed.
                 page.locator('[data-action=menu]').click()
-                self.assertTrue(page.get_by_role('menuitem', name='Delete from playlist', exact=False).is_disabled())
+                self.assertTrue(page.locator('[data-action=delete]').is_disabled())
                 # The Watch Later panel is the extension's own page, embedded in YouTube through web_accessible_resources.
                 page.keyboard.press('Escape')
                 page.get_by_role('button', name='Configure Watch Later sync', exact=True).click()
@@ -1367,13 +1392,13 @@ class BrowserFixture(unittest.TestCase):
         self.assertEqual(page.locator('#video-title').first.text_content(), 'Building useful tools')
         page.locator('.yt-multiselect-checkbox').first.press('Space')
         page.locator('[data-action=menu]').click()
-        self.assertTrue(page.get_by_role('menuitem', name='Delete from playlist', exact=False).is_disabled())
+        self.assertTrue(page.locator('[data-action=delete]').is_disabled())
     def test_delete_updates_rows_without_reload(self):
         page = self.open_page()
         page.locator('.yt-multiselect-checkbox').first.press('Space')
         page.evaluate('window.keptPage = true')
         page.locator('[data-action=menu]').click()
-        page.get_by_role('menuitem', name='Delete from playlist', exact=False).click()
+        page.locator('[data-action=delete]').click()
         page.get_by_role('button', name='Delete 1', exact=True).click()
         page.wait_for_function('document.querySelectorAll("ytd-playlist-video-renderer").length === 4')
         self.assertTrue(page.evaluate('window.keptPage'))
@@ -1381,7 +1406,7 @@ class BrowserFixture(unittest.TestCase):
     def delete_rows(self, page, indexes):
         for index in indexes: page.locator('.yt-multiselect-checkbox').nth(index).press('Space')
         page.locator('[data-action=menu]').click()
-        page.get_by_role('menuitem', name='Delete from playlist', exact=False).click()
+        page.locator('[data-action=delete]').click()
         page.get_by_role('button', name=f'Delete {len(indexes)}', exact=True).click()
         expect(page.locator('.toast')).to_contain_text('Videos deleted from playlist.')
     def focused(self, page, expression):
@@ -1582,7 +1607,7 @@ class BrowserFixture(unittest.TestCase):
         self.reopen_with(page, 'fixtureItems[1].playable = false')
         for index in (0, 1, 2): page.locator('.yt-multiselect-checkbox').nth(index).press('Space')
         page.locator('[data-action=menu]').click()
-        page.get_by_role('menuitem', name='Copy selection', exact=False).click()
+        page.keyboard.press('Control+Shift+c')
         page.get_by_role('button', name='Choose playlist', exact=True).click()
         page.get_by_role('button', name='New playlist…', exact=True).click()
         expect(page.locator('.panel')).to_contain_text('1 unavailable video cannot be saved to it and stays where it is.')
@@ -1649,7 +1674,7 @@ class BrowserFixture(unittest.TestCase):
         page = self.open_page()
         page.locator('.yt-multiselect-checkbox').first.press('Space')
         page.locator('[data-action=menu]').click()
-        page.get_by_role('menuitem', name='Delete', exact=False).click()
+        page.locator('[data-action=delete]').click()
         page.get_by_role('button', name='Delete 1', exact=True).press('Enter')
         expect(page.locator('.toast')).to_contain_text('Videos deleted from playlist.')
         self.assertEqual(self.focused(page, 'dataset.action'), 'menu')

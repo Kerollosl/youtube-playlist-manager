@@ -9,6 +9,7 @@ let sources = [];
 let library = [];
 let running = false;
 let requesting = false;
+let chosenFirst = new Set();
 const params = new URLSearchParams(location.search);
 const embedded = params.has('embed');
 if (['light', 'dark'].includes(/** @type {string} */ (params.get('theme')))) document.documentElement.dataset.theme = /** @type {string} */ (params.get('theme'));
@@ -64,7 +65,8 @@ $('toggle').addEventListener('click', async () => {
 // --- Picker ---------------------------------------------------------------------
 
 function render() {
-  const rows = buildRows(library, sources, $('filter').value);
+  // Playlists that were chosen when the panel opened come first, and stay put while boxes are ticked.
+  const rows = buildRows(library, sources, $('filter').value).sort((a, b) => Number(chosenFirst.has(b.id)) - Number(chosenFirst.has(a.id)));
   const list = $('list');
   list.replaceChildren(...rows.map(row => {
     const li = document.createElement('li');
@@ -96,7 +98,7 @@ function render() {
   $('sync').disabled = running || requesting || sources.length === 0;
   for (const id of ['since-save', 'since-clear', 'forget']) $(id).disabled = running;
   $('sync').textContent = running || requesting ? 'Syncing…' : 'Sync now';
-  $('source-count').textContent = sources.length ? `${sources.length} playlist${sources.length === 1 ? '' : 's'} selected` : 'Choose playlists to start';
+  $('source-count').textContent = sources.length ? `${sources.length} playlist${sources.length === 1 ? '' : 's'} selected` : 'Adds new videos from playlists you choose';
 }
 
 async function commit(next) {
@@ -138,7 +140,7 @@ $('add').addEventListener('submit', async event => {
 // --- Sync ---------------------------------------------------------------------------
 
 function relTime(ms) {
-  if (!ms) return 'Not synced yet';
+  if (!ms) return sources.length ? 'Not synced yet' : '';
   const minutes = Math.round((Date.now() - ms) / 60000);
   if (minutes < 1) return 'Synced just now';
   if (minutes < 60) return `Synced ${minutes} min ago`;
@@ -281,6 +283,7 @@ $('forget').addEventListener('click', async () => {
   const store = /** @type {Record<string, any>} */ (await chrome.storage.local.get([KEYS.sources, KEYS.library, KEYS.lastSync, KEYS.log, KEYS.inProgress]));
   sources = normalizeSources(store[KEYS.sources]);
   library = store[KEYS.library]?.playlists || [];
+  chosenFirst = new Set(sources.map(source => source.id));
   running = Boolean(store[KEYS.inProgress]);
   showSettings(params.has('configure') || sources.length === 0);
   $('progress').hidden = !running;

@@ -175,7 +175,7 @@ button svg {
   color:var(--muted);
 }
 .menu .compact-only {
-  display:flex;
+  display:none;
 }
 .toast {
   position:fixed;
@@ -476,7 +476,7 @@ button svg {
   font-weight:500;
   font-variant-numeric:tabular-nums;
 }
-.duration {
+.duration,.hint {
   display:block;
   color:var(--muted);
   font-size:12px;
@@ -494,7 +494,7 @@ button svg {
   gap:4px;
   flex-shrink:0;
 }
-.copy,.save {
+.copy,.save,.delete {
   display:flex;
   align-items:center;
   justify-content:center;
@@ -583,14 +583,16 @@ button svg {
   .count small {
     display:none;
   }
-  .copy {
+  .delete {
     width:44px;
-    height:44px;
     padding:0;
     border-radius:50%;
   }
-  .copy span {
+  .copy,.delete span {
     display:none;
+  }
+  .menu .compact-only {
+    display:flex;
   }
   .toolbar-actions {
     gap:0;
@@ -636,9 +638,6 @@ button svg {
   .save span {
     display:none;
   }
-  .bar .copy {
-    display:none;
-  }
   .count {
     font-size:12px;
   }
@@ -665,7 +664,7 @@ button svg {
 }
 
 /* Keep stop available while compacting secondary actions during a batch. */
-.bar[aria-busy=true] .copy,.bar[aria-busy=true] .save{display:none}
+.bar[aria-busy=true] :is(.copy,.save,.delete){display:none}
 .stop{min-width:64px;flex-shrink:0}
 /* Rail flyouts: Watch later and Playlists previews beside the left rail.
    Metrics mirror YouTube's own contextual sheet (the You menu). */
