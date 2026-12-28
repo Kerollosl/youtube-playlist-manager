@@ -42,7 +42,8 @@ class BrowserFixture(unittest.TestCase):
                     bar = page.locator('.bar').bounding_box()
                     self.assertLessEqual(bar['width'], width - 16)
                     self.assertAlmostEqual(bar['x'] + bar['width'] / 2, width / 2, delta=1)
-                    self.assertAlmostEqual(bar['y'] + bar['height'], 830, delta=1)
+                    self.assertAlmostEqual(bar['y'] + bar['height'], 830 if width > 600 else 842, delta=1)
+                    if width <= 600: self.assertAlmostEqual(bar['width'], width - 16, delta=1)
                     self.assertEqual(page.locator('#yt-multiselect-spacer').count(), 0)
                     self.assertEqual(checks.first.evaluate('node => getComputedStyle(node).clipPath'), 'inset(50%)')
                     self.assertNotEqual(page.locator('#index').first.evaluate('node => getComputedStyle(node).visibility'), 'hidden')
@@ -95,7 +96,10 @@ class BrowserFixture(unittest.TestCase):
     def test_yt_summary_copies_single_or_multiple_selected_links(self):
         page = self.open_page()
         page.locator('[data-action=menu]').click()
-        self.assertTrue(page.get_by_role('menuitem', name='YT Summary', exact=False).is_disabled())
+        # Actions that need a selection are left out until there is one.
+        page.get_by_role('menuitem', name='Sort playlist', exact=False).wait_for()
+        for absent in ('YT Summary', 'NotebookLM', 'Copy selection', 'Cut selection', 'Move in this playlist', 'Delete from playlist'):
+            self.assertEqual(page.get_by_role('menuitem', name=absent, exact=False).count(), 0)
         page.keyboard.press('Escape')
         for count in (1, 3):
             for index in range(count):
@@ -455,12 +459,12 @@ class BrowserFixture(unittest.TestCase):
         page.get_by_role('menuitem', name='Sort playlist', exact=False).wait_for()
         for absent in ('duplicate', 'unavailable', 'Invert selection'):
             self.assertEqual(page.get_by_role('menuitem', name=absent, exact=False).count(), 0)
-        self.assertEqual(page.locator('.menu-label').all_text_contents(), ['Summarize', 'Organize'])
+        self.assertEqual(page.locator('.menu hr').count(), 0)
         page.keyboard.press('Escape')
         # Videos one, three and five are the same video; four is unavailable.
         self.reopen_with(page, 'fixtureItems[2].videoId = fixtureItems[4].videoId = fixtureItems[0].videoId; fixtureItems[3].playable = false')
         menu.click()
-        self.assertEqual(page.locator('.menu-label').all_text_contents(), ['Summarize', 'Organize', 'Select'])
+        self.assertEqual(page.locator('.menu hr').count(), 1)
         self.assertEqual(page.get_by_role('menuitem', name='Invert selection', exact=False).count(), 0)
         duplicates = page.get_by_role('menuitem', name='Select 2 duplicates', exact=False)
         self.assertIn('The first copy of each video stays unselected', duplicates.get_attribute('aria-label'))
@@ -684,6 +688,9 @@ class BrowserFixture(unittest.TestCase):
         expect(page.locator('label[for=sort-direction]')).to_be_hidden()
         page.locator('#sort-by').select_option('title')
         expect(page.locator('#sort-direction')).to_be_visible()
+        # The order is worded for the chosen field, and names start from A.
+        self.assertEqual(page.locator('#sort-direction option').all_text_contents(), ['Z to A', 'A to Z'])
+        self.assertEqual(page.locator('#sort-direction').input_value(), 'ascending')
         expect(page.get_by_role('button', name='Sort', exact=True)).to_be_visible()
         page.locator('#sort-by').select_option('reverse')
         self.assertIsNone(page.evaluate('window.fixtureSortRequest ?? null'))
@@ -986,7 +993,7 @@ class BrowserFixture(unittest.TestCase):
         page.keyboard.press('End')
         self.assertIn('Delete', page.evaluate('document.querySelector("#yt-multiselect-tools").shadowRoot.activeElement.textContent'))
         page.keyboard.press('Home')
-        self.assertIn('YT Summary', page.evaluate('document.querySelector("#yt-multiselect-tools").shadowRoot.activeElement.textContent'))
+        self.assertIn('Move in this playlist', page.evaluate('document.querySelector("#yt-multiselect-tools").shadowRoot.activeElement.textContent'))
         page.keyboard.press('Escape')
         self.assertEqual(page.evaluate('document.querySelector("#yt-multiselect-tools").shadowRoot.activeElement.dataset.action'), 'menu')
         page.locator('[data-action=menu]').click()
@@ -1279,7 +1286,7 @@ class BrowserFixture(unittest.TestCase):
                 page.get_by_role('button', name='Configure Watch Later sync', exact=True).click()
                 popup = page.wait_for_selector('iframe.wl-frame').content_frame()
                 popup.get_by_role('heading', name='Sync to Watch Later').wait_for()
-                self.assertFalse(popup.get_by_role('button', name='Toggle multiselect on this tab').is_visible())
+                self.assertFalse(popup.locator('#toggle').is_visible())
                 self.assertTrue(popup.get_by_label('Add a playlist by URL or ID').is_visible())
                 popup.get_by_role('button', name='Load my playlists', exact=True).click()
                 expect(popup.locator('#load-note')).to_contain_text('signed in')
@@ -1307,7 +1314,8 @@ class BrowserFixture(unittest.TestCase):
                 errors = []; page.on('pageerror', lambda e: errors.append(str(e)))
                 page.set_viewport_size({'width': 380, 'height': 700})
                 page.goto(f'chrome-extension://{extension_id}/src/popup.html')
-                self.assertTrue(page.get_by_role('button', name='Toggle multiselect on this tab').is_visible())
+                self.assertTrue(page.get_by_role('button', name='Open YouTube').is_visible())
+                expect(page.locator('#picker')).to_be_hidden()
                 page.get_by_label('Add a playlist by URL or ID').fill('https://www.youtube.com/playlist?list=PLabcdefghij1')
                 page.get_by_role('button', name='Add', exact=True).click()
                 page.wait_for_function('document.querySelectorAll("#list input:checked").length === 1')
@@ -1357,6 +1365,7 @@ class BrowserFixture(unittest.TestCase):
         page.get_by_role('button', name='Refresh', exact=True).wait_for()
         self.assertTrue(page.evaluate('window.keptPage'))
         self.assertEqual(page.locator('#video-title').first.text_content(), 'Building useful tools')
+        page.locator('.yt-multiselect-checkbox').first.press('Space')
         page.locator('[data-action=menu]').click()
         self.assertTrue(page.get_by_role('menuitem', name='Delete from playlist', exact=False).is_disabled())
     def test_delete_updates_rows_without_reload(self):

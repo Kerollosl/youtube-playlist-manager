@@ -56,7 +56,7 @@ async function activeYouTubeTab() {
 
 $('toggle').addEventListener('click', async () => {
   const tab = await activeYouTubeTab();
-  if (!tab) { $('toggle-note').textContent = 'Open a YouTube tab first, then press this again.'; return; }
+  if (!tab) { await chrome.tabs.create({ url: 'https://www.youtube.com/' }); window.close(); return; }
   try { await chrome.tabs.sendMessage(/** @type {number} */ (tab.id), { type: 'TOGGLE' }); window.close(); }
   catch { $('toggle-note').textContent = 'Reload the YouTube tab, then try again.'; }
 });
@@ -86,13 +86,17 @@ function render() {
     li.append(box, label);
     return li;
   }));
+  // Before anything is loaded there is nothing to filter: show only the ways to get playlists in.
+  const none = !library.length && !sources.length;
+  $('picker').hidden = none;
+  $('load').textContent = library.length ? 'Refresh' : 'Load my playlists';
   const empty = $('empty');
   empty.hidden = rows.length > 0;
-  if (!rows.length) empty.textContent = library.length || sources.length ? 'No playlists match the filter.' : 'No playlists yet. Press Load my playlists (needs a signed-in YouTube) or add one by URL.';
+  if (!rows.length) empty.textContent = none ? 'Sign in to YouTube, then load your playlists. Or paste a playlist link.' : 'No playlists match the filter.';
   $('sync').disabled = running || requesting || sources.length === 0;
   for (const id of ['since-save', 'since-clear', 'forget']) $(id).disabled = running;
   $('sync').textContent = running || requesting ? 'Syncing…' : 'Sync now';
-  $('source-count').textContent = sources.length ? `${sources.length} playlist${sources.length === 1 ? '' : 's'} selected` : 'Choose playlists to start syncing.';
+  $('source-count').textContent = sources.length ? `${sources.length} playlist${sources.length === 1 ? '' : 's'} selected` : 'Choose playlists to start';
 }
 
 async function commit(next) {
@@ -134,13 +138,13 @@ $('add').addEventListener('submit', async event => {
 // --- Sync ---------------------------------------------------------------------------
 
 function relTime(ms) {
-  if (!ms) return 'Never synced.';
+  if (!ms) return 'Not synced yet';
   const minutes = Math.round((Date.now() - ms) / 60000);
-  if (minutes < 1) return 'Synced just now.';
-  if (minutes < 60) return `Synced ${minutes} min ago.`;
+  if (minutes < 1) return 'Synced just now';
+  if (minutes < 60) return `Synced ${minutes} min ago`;
   const hours = Math.round(minutes / 60);
-  if (hours < 24) return `Synced ${hours} h ago.`;
-  return `Synced ${new Date(ms).toLocaleDateString()}.`;
+  if (hours < 24) return `Synced ${hours} h ago`;
+  return `Synced ${new Date(ms).toLocaleDateString()}`;
 }
 
 function renderLog(entries) {
@@ -192,7 +196,7 @@ chrome.runtime.onMessage.addListener(message => {
   if (message?.type !== 'WL_TICK') return;
   $('progress').hidden = false;
   $('fill').style.transform = `scaleX(${message.total ? message.current / message.total : 0})`;
-  $('progress-text').textContent = `${message.current}/${message.total}  ${message.title}`;
+  $('progress-text').textContent = `${message.current} of ${message.total} · ${message.title}`;
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -281,10 +285,10 @@ $('forget').addEventListener('click', async () => {
   showSettings(params.has('configure') || sources.length === 0);
   $('progress').hidden = !running;
   if (running) $('progress-text').textContent = 'Syncing… Check Activity for progress.';
-  if (library.length) $('load-note').textContent = `${library.length} playlists (from ${new Date(store[KEYS.library].fetchedAt).toLocaleDateString()}).`;
+  if (library.length) $('load-note').textContent = `${library.length} playlists, loaded ${new Date(store[KEYS.library].fetchedAt).toLocaleDateString()}`;
   $('last').textContent = relTime(store[KEYS.lastSync]);
   $('since').value = toLocalInput(store[KEYS.lastSync]);
   renderLog(store[KEYS.log] || []);
-  if (!embedded && !(await activeYouTubeTab())) $('toggle-note').textContent = 'Open a YouTube tab to use multiselect.';
+  if (!embedded && !(await activeYouTubeTab())) { $('toggle-title').textContent = 'Open YouTube'; $('toggle-note').textContent = 'Then press Select videos in its header'; }
   render();
 })();

@@ -11,6 +11,7 @@
   --blue:#065fd4;
   --primary-text:#fff;
   --danger:#b3261e;
+  --danger-text:#fff;
   --selection:#d9e8fc;
   color-scheme:light;
   --toolbar-z:2200;
@@ -26,6 +27,7 @@
   --blue:#3ea6ff;
   --primary-text:#0f0f0f;
   --danger:#ffb4ab;
+  --danger-text:#0f0f0f;
   --selection:#173d5c;
   color-scheme:dark;
 }
@@ -94,7 +96,7 @@ button svg {
   padding:10px 16px;
   font-weight:500;
 }
-.primary {
+.primary,.footer .danger {
   background:var(--text);
   color:var(--surface);
 }
@@ -105,11 +107,19 @@ button svg {
 .danger {
   color:var(--danger);
 }
+.footer .danger {
+  background:var(--danger);
+  color:var(--danger-text);
+}
+.footer .danger:hover:not(:disabled) {
+  filter:brightness(.92);
+  background:var(--danger);
+}
 .menu {
   position:absolute;
   bottom:calc(100% + 10px);
   right:0;
-  width:264px;
+  width:304px;
   max-width:calc(100vw - 24px);
   max-height:min(76vh,560px);
   overflow:auto;
@@ -136,22 +146,22 @@ button svg {
 }
 .menu-copy {
   display:flex;
+  flex:1;
+  align-items:baseline;
+  justify-content:space-between;
+  gap:12px;
   min-width:0;
 }
+.menu-copy small {
+  flex-shrink:0;
+  color:var(--muted);
+  font-size:12px;
+}
 .menu-copy strong {
-  font-weight:500;
+  font-weight:400;
   line-height:1.3;
   overflow:hidden;
   text-overflow:ellipsis;
-}
-.menu-label {
-  display:block;
-  padding:9px 16px 3px;
-  font-size:12px;
-  color:var(--muted);
-  font-weight:500;
-  text-transform:uppercase;
-  letter-spacing:.05em;
 }
 .menu hr {
   border:0;
@@ -159,8 +169,8 @@ button svg {
   margin:6px 0;
 }
 .menu-hint {
-  margin:4px 16px 8px;
-  font-size:12px;
+  margin:8px 16px;
+  font-size:13px;
   line-height:1.5;
   color:var(--muted);
 }
@@ -199,6 +209,10 @@ button svg {
   color:var(--blue);
   flex-shrink:0;
   padding:8px 12px;
+}
+.toast .icon {
+  padding:0;
+  color:var(--muted);
 }
 .toast-link {
   flex-shrink:0;
@@ -374,7 +388,7 @@ button svg {
   overflow-wrap:anywhere;
   background:var(--surface);
   border-radius:12px;
-  padding:12px;
+  padding:8px 16px 16px;
   box-shadow:0 4px 24px #0005;
   white-space:normal;
 }
@@ -385,11 +399,11 @@ button svg {
 }
 .panel .dialog-header {
   padding:0;
-  margin:0;
+  margin:0 -12px 4px 0;
 }
 .panel p {
   color:var(--muted);
-  margin:8px 4px;
+  margin:4px 0 12px;
 }
 .panel input {
   width:100%;
@@ -403,22 +417,27 @@ button svg {
 .panel .choices {
   max-height:230px;
   overflow:auto;
-  margin-top:8px;
+  scrollbar-width:thin;
+  margin:8px -8px 0;
 }
-.panel .choices button {
-  display:block;
+.panel .choices button,.panel .new-choice {
+  display:flex;
+  align-items:center;
+  gap:12px;
   text-align:left;
   width:100%;
   border-radius:8px;
-  padding:10px 12px;
+  padding:10px 8px;
+  font-weight:400;
 }
 .panel .footer {
-  margin-top:12px;
-  padding-top:8px;
+  margin-top:16px;
+  padding-top:0;
+  border-top:0;
 }
 .panel summary {
   cursor:pointer;
-  padding:10px 4px;
+  padding:10px 0;
   color:var(--muted);
 }
 :host([data-menu-open]) .toast,:host([data-panel-open]) .toast {
@@ -518,15 +537,11 @@ button svg {
 .panel label {
   display:block;
   color:var(--muted);
-  margin:12px 4px 6px;
+  margin:12px 0 6px;
 }
 .panel .new-choice {
-  display:block;
-  width:100%;
-  margin-top:8px;
-  padding:10px 12px;
-  border-radius:8px;
-  text-align:left;
+  width:calc(100% + 16px);
+  margin:8px -8px 0;
 }
 .panel .new-choice + .choices {
   margin-top:0;
@@ -546,13 +561,6 @@ button svg {
   padding:8px;
   background:var(--surface);
   color:var(--text);
-}
-.menu-label {
-  font-size:12px;
-  padding:8px 16px 4px;
-}
-.menu-copy strong {
-  font-weight:400;
 }
 .toast {
   border-radius:8px;
@@ -575,13 +583,13 @@ button svg {
   .count small {
     display:none;
   }
-  .save,.copy {
+  .copy {
     width:44px;
     height:44px;
     padding:0;
     border-radius:50%;
   }
-  .save span,.copy span {
+  .copy span {
     display:none;
   }
   .toolbar-actions {
@@ -604,8 +612,30 @@ button svg {
   .dialog {
     padding:0 20px 16px;
   }
+  /* The bar spans the window: what is selected on the left, what to do with it on the right. */
+  .bar {
+    width:calc(100vw - 16px);
+    bottom:calc(8px + env(safe-area-inset-bottom,0px));
+  }
+  .menu,.panel {
+    width:100%;
+  }
+  .toast {
+    bottom:calc(76px + env(safe-area-inset-bottom,0px));
+  }
+  .footer .text {
+    flex:1 1 auto;
+  }
 }
 @media(max-width:340px) {
+  .save {
+    width:44px;
+    padding:0;
+    border-radius:50%;
+  }
+  .save span {
+    display:none;
+  }
   .bar .copy {
     display:none;
   }
