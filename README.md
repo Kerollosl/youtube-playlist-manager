@@ -11,8 +11,8 @@ A custom Chrome extension that works directly inside YouTube. Selection controls
 
 Since that release, in the same version:
 
-- **Simpler interface**: the popup and the Watch Later panel show one row for selecting and one for syncing, with playlists, advanced settings and activity folded away. Off YouTube, the popup’s button opens it. The More menu lists only what can be done now, everyday actions first. Selected videos carry a tick. Sort orders read **Longest first** or **A to Z**, and names start from A.
-- **Narrow windows**: the selection bar, menu and panels use the full width, and Save keeps its label down to 341px.
+- **Simpler interface**: the popup and the Watch Later panel show one row for selecting and one for syncing, with playlists, advanced settings and activity folded away. Off YouTube, the popup’s button opens it. **Delete** sits in the selection bar beside Save, and the bar shows its buttons once something is selected. The More menu lists only what can be done now; **Move to another playlist…** opens the picker directly and replaces the two-step Copy and Cut entries (their shortcuts, Ctrl/Cmd+Shift+C and Ctrl/Cmd+X, still work). A stopped operation turns Save into **Review**. The settings button sits beside Sync, which it configures. In the sync panel, chosen playlists come first. Selected videos carry a tick. Sort orders read **Longest first** or **A to Z**, and names start from A.
+- **Narrow windows**: the selection bar, menu and panels use the full width, Save keeps its label down to 341px, and Copy links moves into the More menu.
 - **Undo last sort**: after a sort, **Undo** in the notice or **More → Undo last sort…** puts the videos back in the order they had before. It restores order only, runs as an ordinary verified operation, and refuses if videos were added or removed since. Any later operation on any playlist withdraws the offer.
 - **Undo last delete**: after a delete, **Undo** in the notice or **More → Undo last delete…** adds the videos back and then restores their places. The dialog first says how many can come back. Not restorable: videos that are unavailable, extra copies (each video comes back once, and not at all if the playlist still has it) and the original date added. Where YouTube forbids reordering, the videos stay where YouTube puts newly added ones. It refuses if the playlist changed since the delete, never removes anything, and cannot itself be undone. It covers deletes only, not the removal at the end of a move.
 - **New playlist…** in the Save dialog asks for a name, creates a private playlist and saves the videos into it with the usual checks, including the one before originals are removed. Unavailable videos are left out and stay where they are. If YouTube does not confirm the new playlist, the extension stops, asks you to look for it, and does not create it again.
@@ -56,7 +56,7 @@ Since that release, in the same version:
 - Copy selections into a durable local queue; Cut stages a move without removing originals.
 - Paste to another playlist using YouTube's signed-in session.
 - Verify destination copies before offering a separate confirmation to remove originals.
-- A compact upward-opening menu provides Move, Sort, Copy selection, Cut, YT Summary, NotebookLM, and Delete. With nothing selected it lists only what applies to the whole playlist. Select all/deselect all, Save, and Copy links stay in the main toolbar. Saved operations and Performance are hidden from the menu.
+- A compact upward-opening menu provides Move to another playlist, Move in this playlist, Sort, YT Summary, NotebookLM, and Invert selection. With nothing selected it lists only what applies to the whole playlist. Select all/deselect all, Save, Delete, and Copy links stay in the main toolbar. Saved operations and Performance are hidden from the menu.
 - Save, move, delete, and sort with up to 50 actions per verified mutation batch.
 - Move selections to the top or bottom of their current playlist, drag them between videos, or choose a video number to place them before. Selected videos keep their existing playlist order.
 - Sort selected videos by duration, title, or channel. The default is duration descending (longest first). Consecutive selections sort within their current positions; scattered selections sort to the top while other videos keep their order. With no selection, Sort orders the whole playlist.
@@ -93,8 +93,8 @@ Select videos, then choose **More → NotebookLM**. The extension opens Notebook
 
 ## Move videos
 
-1. Select source videos and choose **Cut**. The originals stay in place; the selection is stored in this Chrome profile.
-2. Click **Save** in the toolbar and select a destination. It uses your saved Cut selection, including after navigation or a reload.
+1. Select source videos and choose **More → Move to another playlist…**, then pick the destination. The originals stay in place.
+2. To pick the destination later instead, press Ctrl/Cmd+X. The selection is stored in this Chrome profile, and **Save** uses it, including after navigation or a reload.
 3. The extension adds copies and checks YouTube's returned playlist contents.
 4. Only after the copies are verified does it offer to remove the exact original playlist entries. Review that list and confirm.
 
@@ -104,7 +104,7 @@ Each batch is journaled before the request, sent once, and checked with read-onl
 
 Operation checkpoints and the last 10 operation backups stay in local extension storage. Backups together are kept under about 4 MB, so on very long playlists fewer than 10 may remain; the oldest go first. **Clear history** removes them all. Download important backups to keep them outside Chrome. Uninstalling the extension or clearing its storage removes those local records.
 
-When an operation needs attention, use **Review** in its notice or click the toolbar’s **Save** button. Routine recovery/history and performance entries are hidden from the action menu.
+When an operation needs attention, use **Review** in its notice or click the toolbar’s **Review** button, which takes Save’s place. Routine recovery/history and performance entries are hidden from the action menu.
 
 Backups preserve video links and the original playlist contents. Restoring videos from links does not restore unavailable videos or the original occurrence IDs, and may require reordering. There is no automatic undo that claims to recover everything. **Undo last sort** restores order only, for the most recent sort, and only while the playlist still holds the same videos. **Undo last delete** works only for the most recent operation, and only while the playlist is exactly as the delete left it. A delete you stopped between batches can be undone after you close it in the review; one that ended without YouTube’s last answer being confirmed cannot, because what is gone is not certain. If an undo stops midway, the review says whether it was still adding videos or already restoring their places. An undo that you stop before YouTube has added anything leaves the delete undoable. Clearing the history also deletes the backup an undo needs.
 

@@ -31,17 +31,19 @@
     channel: '#channel-name,#byline-container'
   };
   const ROWS = SELECTORS.rows;
+  const SHORTCUT = /mac/i.test(navigator.platform) ? '⌘' : 'Ctrl+';
   const host = document.createElement('div');
   host.id = 'yt-multiselect-tools';
   const root = host.attachShadow({ mode: 'open' });
   root.innerHTML = `<div class="bar" role="toolbar" aria-label="Selected videos" aria-busy="false" hidden>
     <button class="icon" data-action="close" title="Close selection" aria-label="Close selection">${svg('close')}</button>
     <button class="icon" data-action="all" role="checkbox" aria-checked="false" title="Select all" aria-label="Select all">${svg('clear')}</button>
-    <span class="selection-info" aria-live="polite"><span class="count">0 selected</span><span class="duration" hidden></span></span>
+    <span class="selection-info" aria-live="polite"><span class="count">0 selected</span><span class="duration" hidden></span><span class="hint">Click videos to select</span></span>
     <div class="toolbar-actions">
       <button class="text stop" data-action="stop" title="Stop after the current batch is verified" aria-label="Stop after current batch" hidden>Stop</button>
       <button class="text save primary" data-action="save" title="Save to playlist" aria-label="Save to playlist">${svg('save')}<span>Save</span></button>
-      <button class="text copy" data-action="links" title="Copy selected video links as plain text" aria-label="Copy links">${svg('link')}<span>Copy links</span></button>
+      <button class="text delete" data-action="delete" aria-label="Delete from playlist">${svg('trash')}<span>Delete</span></button>
+      <button class="text copy" data-action="links" title="Copy selected video links as plain text (${SHORTCUT}C)" aria-label="Copy links">${svg('link')}<span>Copy links</span></button>
       <button class="icon" data-action="menu" title="More actions" aria-label="More actions" aria-haspopup="menu" aria-expanded="false">${svg('more')}</button>
     </div>
     <div class="progress" hidden aria-hidden="true"><span></span></div>
@@ -92,7 +94,7 @@
     if (name === 'quickSort') return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h12v2H3V5Zm0 6h9v2H3v-2Zm0 6h5v2H3v-2Zm15-12h2v10.2l2.6-2.6 1.4 1.4-5 5-5-5 1.4-1.4 2.6 2.6V5Z"></path></svg>';
     if (name === 'chevron') return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.4 18.4-1.4-1.4 5-5-5-5 1.4-1.4 6.4 6.4-6.4 6.4Z"></path></svg>';
     if (name === 'more') return '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="2"></circle><circle cx="12" cy="12" r="2"></circle><circle cx="12" cy="19" r="2"></circle></svg>';
-    const paths = { move: 'M11 5.8 8.4 8.4 7 7l5-5 5 5-1.4 1.4L13 5.8V11h-2V5.8ZM4 11h16v2H4v-2Zm7 4h2v3.2l2.6-2.6L17 17l-5 5-5-5 1.4-1.4 2.6 2.6V15Z', notebook: 'M5 2h14v20H5v-2H3v-2h2v-3H3v-2h2v-3H3V8h2V2Zm2 2v16h10V4H7Zm2 3h6v2H9V7Zm0 4h6v2H9v-2Z', plus: 'M11 4h2v7h7v2h-7v7h-2v-7H4v-2h7V4Z', undo: 'M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62A7.96 7.96 0 0 1 12.5 10.5c3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8Z', history: 'M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21a9 9 0 0 0 0-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z', sync: 'M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46C19.54 15.03 20 13.57 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74C4.46 8.97 4 10.43 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z', summary: "M12 2 15 9l7 3-7 3-3 7-3-7-7-3 7-3 3-7Z", mixed: 'M3 3h18v18H3V3Zm2 2v14h14V5H5Zm2 6h10v2H7v-2Z', close: 'M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12 19 17.6 17.6 19 12 13.4 6.4 19 5 17.6 10.6 12 5 6.4Z', all: 'M3 3h18v18H3V3Zm2 2v14h14V5H5Zm2 6 3 3 7-7 1.4 1.4L10 16.8 5.6 12.4 7 11Z', clear: 'M3 3h18v18H3V3Zm2 2v14h14V5H5Z', link: 'M10 7H7a5 5 0 0 0 0 10h3v-2H7a3 3 0 0 1 0-6h3V7Zm4 0v2h3a3 3 0 0 1 0 6h-3v2h3a5 5 0 0 0 0-10h-3Zm-6 4h8v2H8v-2Z', copy: 'M8 7V3h13v13h-4v5H3V7h5Zm2 0h7v7h2V5h-9v2Zm5 2H5v10h10V9Z', cut: 'M9.64 7.64a3.5 3.5 0 1 0-1.41 1.41L11.17 12l-2.94 2.95a3.5 3.5 0 1 0 1.41 1.41L12.59 13.4 18 18.81V16l-4-4 4-4V5.19l-5.41 5.41-2.95-2.96ZM6.5 8A1.5 1.5 0 1 1 6.5 5a1.5 1.5 0 0 1 0 3Zm0 11a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Z', save: 'M3 5h12v2H3V5Zm0 6h12v2H3v-2Zm0 6h8v2H3v-2Zm16-4v4h4v2h-4v4h-2v-4h-4v-2h4v-4h2Z', recovery: 'M12 4a8 8 0 1 1-7.75 10H6.4A6 6 0 1 0 8 8l2 2H3V3l2.1 2.1A8 8 0 0 1 12 2v2Zm-1 3h2v5.2l3.2 1.9-1 1.7-4.2-2.5V7Z', trash: 'M8 3h8l1 2h4v2H3V5h4l1-2Zm-2 6h12l-1 12H7L6 9Zm3 2 .5 8h2L11 11H9Zm4 0-.5 8h2l.5-8h-2Z', toggle: 'M3 4h4v4H3V4Zm7 0h11v2H10V4ZM3 10h4v4H3v-4Zm7 0h11v2H10v-2ZM3 16h4v4H3v-4Zm7 0h11v2H10v-2Z' };
+    const paths = { moveTo: 'M3 5h11v2H3V5Zm0 6h8v2H3v-2Zm0 6h8v2H3v-2Zm13.6-6L18 9.6l5 5-5 5-1.4-1.4 2.6-2.6H13v-2h6.2L16.6 11Z', move: 'M11 5.8 8.4 8.4 7 7l5-5 5 5-1.4 1.4L13 5.8V11h-2V5.8ZM4 11h16v2H4v-2Zm7 4h2v3.2l2.6-2.6L17 17l-5 5-5-5 1.4-1.4 2.6 2.6V15Z', notebook: 'M5 2h14v20H5v-2H3v-2h2v-3H3v-2h2v-3H3V8h2V2Zm2 2v16h10V4H7Zm2 3h6v2H9V7Zm0 4h6v2H9v-2Z', plus: 'M11 4h2v7h7v2h-7v7h-2v-7H4v-2h7V4Z', undo: 'M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62A7.96 7.96 0 0 1 12.5 10.5c3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8Z', history: 'M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21a9 9 0 0 0 0-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z', sync: 'M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46C19.54 15.03 20 13.57 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74C4.46 8.97 4 10.43 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z', summary: "M12 2 15 9l7 3-7 3-3 7-3-7-7-3 7-3 3-7Z", mixed: 'M3 3h18v18H3V3Zm2 2v14h14V5H5Zm2 6h10v2H7v-2Z', close: 'M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12 19 17.6 17.6 19 12 13.4 6.4 19 5 17.6 10.6 12 5 6.4Z', all: 'M3 3h18v18H3V3Zm2 2v14h14V5H5Zm2 6 3 3 7-7 1.4 1.4L10 16.8 5.6 12.4 7 11Z', clear: 'M3 3h18v18H3V3Zm2 2v14h14V5H5Z', link: 'M10 7H7a5 5 0 0 0 0 10h3v-2H7a3 3 0 0 1 0-6h3V7Zm4 0v2h3a3 3 0 0 1 0 6h-3v2h3a5 5 0 0 0 0-10h-3Zm-6 4h8v2H8v-2Z', copy: 'M8 7V3h13v13h-4v5H3V7h5Zm2 0h7v7h2V5h-9v2Zm5 2H5v10h10V9Z', cut: 'M9.64 7.64a3.5 3.5 0 1 0-1.41 1.41L11.17 12l-2.94 2.95a3.5 3.5 0 1 0 1.41 1.41L12.59 13.4 18 18.81V16l-4-4 4-4V5.19l-5.41 5.41-2.95-2.96ZM6.5 8A1.5 1.5 0 1 1 6.5 5a1.5 1.5 0 0 1 0 3Zm0 11a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Z', save: 'M3 5h12v2H3V5Zm0 6h12v2H3v-2Zm0 6h8v2H3v-2Zm16-4v4h4v2h-4v4h-2v-4h-4v-2h4v-4h2Z', recovery: 'M12 4a8 8 0 1 1-7.75 10H6.4A6 6 0 1 0 8 8l2 2H3V3l2.1 2.1A8 8 0 0 1 12 2v2Zm-1 3h2v5.2l3.2 1.9-1 1.7-4.2-2.5V7Z', trash: 'M8 3h8l1 2h4v2H3V5h4l1-2Zm-2 6h12l-1 12H7L6 9Zm3 2 .5 8h2L11 11H9Zm4 0-.5 8h2l.5-8h-2Z', toggle: 'M3 4h4v4H3V4Zm7 0h11v2H10V4ZM3 10h4v4H3v-4Zm7 0h11v2H10v-2ZM3 16h4v4H3v-4Zm7 0h11v2H10v-2Z' };
     return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[name]}"></path></svg>`;
   }
   function element(tag, text, className) { const node = document.createElement(tag); if (text) node.textContent = text; if (className) node.className = className; return node; }
@@ -237,6 +239,8 @@
     if (needsReload || !selected.size || !snapshot?.complete) return false;
     return [...selected.values()].every(item => item.setVideoId && byOccurrence.get(item.setVideoId)?.videoId === item.videoId);
   }
+  // Why the selection cannot be changed in its playlist right now, or null when it can.
+  function editReason(exact = exactSelection()) { return !selected.size ? 'Select videos first' : needsReload ? 'Refresh YouTube before editing again' : !exact ? (wholePlaylist() && identified ? 'Refresh YouTube: this page no longer matches the playlist' : 'Wait for the complete playlist to load') : !snapshot?.editable ? 'This playlist is not editable' : null; }
   function canReorder(entries) { return exactSelection() && snapshot.editable && snapshot.canReorder && (entries || loadedRows()).some(entry => entry.row.matches(SELECTORS.playlistRow)); }
   function selectionArgs() {
     if (!exactSelection()) throw new Error('Wait for the playlist to load, then select its videos again. Copy links works now.');
@@ -260,6 +264,8 @@
     const known = durations.filter(value => Number.isFinite(value) && value >= 0);
     const missing = durations.length - known.length;
     duration.hidden = !selected.size;
+    // An empty selection says what to do next, and offers no button that needs one.
+    /** @type {HTMLElement} */ (root.querySelector('.hint')).hidden = Boolean(selected.size || active || queued || readPending || !count);
     duration.textContent = known.length ? `${formatDuration(known.reduce((sum, value) => sum + value, 0))}${missing ? ' + unknown' : ''}` : 'Duration unknown';
     duration.title = missing ? `${missing} selected ${missing === 1 ? 'video has' : 'videos have'} no available duration` : 'Total duration of selected videos';
     const running = working || Boolean(headless);
@@ -267,12 +273,20 @@
     /** @type {HTMLElement} */ (root.querySelector('[data-action="menu"]')).classList.toggle('has-status', Boolean(active || queued));
     /** @type {HTMLButtonElement} */ (root.querySelector('[data-action="links"]')).disabled = !selected.size || working;
     /** @type {HTMLButtonElement} */ (root.querySelector('[data-action="all"]')).disabled = working || !count;
+    /** @type {HTMLElement} */ (root.querySelector('[data-action="links"]')).hidden = !selected.size;
+    const remove = /** @type {HTMLButtonElement} */ (root.querySelector('[data-action="delete"]')), blocked = selected.size ? editReason() : null;
+    remove.hidden = !selected.size || !playlistId() || Boolean(snapshot?.complete && !snapshot.editable);
+    remove.disabled = working || !selected.size || Boolean(blocked); remove.title = blocked || 'Delete from this playlist. You confirm first'; remove.setAttribute('aria-label', `Delete from playlist${blocked ? `. ${blocked}` : ''}`);
     const all = /** @type {HTMLElement} */ (root.querySelector('[data-action="all"]'));
     const checked = selected.size > 0 && selected.size === count;
     all.setAttribute('aria-checked', checked ? 'true' : selected.size ? 'mixed' : 'false');
-    all.setAttribute('aria-label', checked ? 'Deselect all' : 'Select all'); all.title = /** @type {string} */ (all.getAttribute('aria-label'));
+    all.setAttribute('aria-label', checked ? 'Deselect all' : 'Select all'); all.title = `${all.getAttribute('aria-label')}${checked ? '' : ` (${SHORTCUT}A)`}`;
     all.innerHTML = svg(checked ? 'all' : selected.size ? 'mixed' : 'clear');
-    /** @type {HTMLButtonElement} */ (root.querySelector('[data-action="save"]')).disabled = working || (!selected.size && !queued && !active);
+    const save = /** @type {HTMLButtonElement} */ (root.querySelector('[data-action="save"]')), review = Boolean(active && !working && !operationStatus.busy);
+    save.hidden = !selected.size && !queued && !active; save.disabled = working || save.hidden;
+    // A stopped operation has to be reviewed before anything else, so the button says so.
+    save.title = review ? 'Review the stopped operation' : 'Save to playlist'; save.setAttribute('aria-label', save.title);
+    /** @type {HTMLElement} */ (save.querySelector('span')).textContent = review ? 'Review' : 'Save';
     const progress = /** @type {HTMLElement} */ (root.querySelector('.progress')); progress.hidden = !(running || operationStatus.busy || readPending);
     const removing = active?.phase === 'removing', reordering = ['sorting', 'reordering'].includes(active?.phase);
     const done = removing ? active.removed?.length || 0 : reordering ? active.reordered?.length || 0 : active?.copied?.length || 0;
@@ -303,7 +317,7 @@
         await chrome.storage.local.set({ selectionHintSeen: true });
       }
     } catch {}
-    notice('Click videos to select. Shift-click selects a range.');
+    notice('Tip: Shift-click selects every video in between.');
   }
   function mountToggle() {
     const end = document.querySelector(SELECTORS.mastheadEnd);
@@ -332,8 +346,9 @@
       headerConfigButton.title = 'Configure Watch Later sync'; headerConfigButton.setAttribute('aria-label', 'Configure Watch Later sync');
       headerConfigButton.setAttribute('aria-haspopup', 'dialog'); headerConfigButton.setAttribute('aria-expanded', 'false');
       // These are independent actions, not a shared click target in YouTube's header.
-      for (const control of [headerSyncButton, headerSortButton, headerConfigButton]) control.addEventListener('click', event => event.stopPropagation());
-      watchLaterControls.append(headerSyncButton, headerSortButton, headerConfigButton);
+      for (const control of [headerSyncButton, headerConfigButton, headerSortButton]) control.addEventListener('click', event => event.stopPropagation());
+      // The settings belong to Sync, so they sit beside it; Quick Sort follows on playlists.
+      watchLaterControls.append(headerSyncButton, headerConfigButton, headerSortButton);
     }
     if (watchLaterControls.nextElementSibling !== toggleButton) end.insertBefore(watchLaterControls, toggleButton);
     updateWatchLaterControls();
@@ -692,15 +707,16 @@
     if (!selected.size) menu.append(element('p', queued ? `${plural(queued, 'saved video')} ready. Select videos to use selection actions.` : 'Click videos to select them. More actions appear here.', 'menu-hint'));
     // A divider only ever separates two groups, whichever of them have something to offer.
     const divide = () => { if (menu.querySelector('button') && menu.lastElementChild?.tagName !== 'HR') menu.append(element('hr')); };
-    const add = (icon, text, description, handler, disabled = false, danger = false, hint = '') => {
+    const add = (icon, text, description, handler, disabled = false, hint = '') => {
       const node = button('', () => { showMenu(false); return handler(); }); node.setAttribute('role', 'menuitem'); node.disabled = disabled || working;
       node.title = description; node.setAttribute('aria-label', `${text}. ${description}`);
       const copy = element('span', '', 'menu-copy'); copy.append(element('strong', text)); if (hint) copy.append(element('small', hint)); node.append(document.createRange().createContextualFragment(svg(icon)), copy);
-      if (danger) node.classList.add('danger'); menu.append(node);
+      menu.append(node);
     };
-    const editReason = !selected.size ? 'Select videos first' : needsReload ? 'Refresh YouTube before editing again' : !exact ? (wholePlaylist() && identified ? 'Refresh YouTube: this page no longer matches the playlist' : 'Wait for the complete playlist to load') : !snapshot?.editable ? 'This playlist is not editable' : null;
+    const blocked = editReason(exact);
     // With nothing selected, the selection's own actions are left out rather than listed greyed out.
-    if (selected.size) add('move', 'Move in this playlist…', editReason || (!reorderable ? 'Open a playlist that supports reordering' : 'Move the selection to the top, bottom, or a custom position'), reorderDialog, !reorderable);
+    if (selected.size) add('moveTo', 'Move to another playlist…', blocked || 'Choose a playlist. Originals are removed only after you confirm', () => transferDialog('move'), Boolean(blocked));
+    if (selected.size) add('move', 'Move in this playlist…', blocked || (!reorderable ? 'Open a playlist that supports reordering' : 'Move the selection to the top, bottom, or a custom position'), reorderDialog, !reorderable);
     add('quickSort', selected.size ? 'Sort selected videos…' : 'Sort playlist…', selected.size ? `Order only the ${plural(selected.size, 'selected video')}` : 'Order the entire playlist by title, channel, or duration', sortDialog, needsReload || !snapshot?.complete || !snapshot?.editable || !snapshot?.canReorder || !snapshot?.items.length || Boolean(selected.size && !exact));
     // Offered only while the last thing done here was a sort of, or a delete from, this playlist.
     const undo = undoTarget();
@@ -708,11 +724,10 @@
     else if (undo) add('undo', 'Undo last sort…', 'Put the videos back in the order they had before the sort', () => undoSortDialog(), needsReload || !snapshot?.complete || !snapshot.editable || !snapshot.canReorder);
     if (selected.size) {
       divide();
-      add('copy', 'Copy selection', 'Keep a reusable copy for another playlist', () => queueSelection('copy'), false, false, 'for another playlist');
-      add('cut', 'Cut selection', editReason || 'Move only after destination copies are verified', cutDialog, Boolean(editReason), false, 'to another playlist');
-      divide();
-      add('summary', 'YT Summary', 'Copy /YT and selected links for Gemini · ⌥Space, then paste', ytSummary, false, false, 'with Gemini');
-      add('notebook', 'NotebookLM', 'Add the selected videos to a new notebook', notebookSummary, false, false, 'new notebook');
+      // The bar has no room for this one in a narrow window.
+      add('link', 'Copy links', `Copy selected video links as plain text`, () => copyLinks()); menu.lastElementChild?.classList.add('compact-only');
+      add('summary', 'YT Summary', 'Copy /YT and selected links for Gemini · ⌥Space, then paste', ytSummary, false, 'with Gemini');
+      add('notebook', 'NotebookLM', 'Add the selected videos to a new notebook', notebookSummary, false, 'new notebook');
     }
     // Shown only when there is something to pick, so an ordinary playlist's menu stays short.
     const repeats = wholePlaylist() && identified ? duplicates.length : 0, gone = wholePlaylist() && identified ? unavailable.length : 0;
@@ -720,7 +735,6 @@
     if (repeats) add('all', `Select ${plural(repeats, 'duplicate')}`, 'Pick every repeat of a video. The first copy of each video stays unselected', () => pick(duplicates, `${plural(repeats, 'duplicate')} selected. The first copy of each video stays.`, true, 'duplicates'));
     if (gone) add('all', `Select ${plural(gone, 'unavailable video')}`, 'Pick deleted, private and otherwise unplayable videos', () => pick(unavailable, `${plural(gone, 'unavailable video')} selected.`, true, 'unavailable'));
     if (selected.size) add('mixed', 'Invert selection', 'Select the other videos instead', invertSelection);
-    if (selected.size) { divide(); add('trash', 'Delete from playlist…', editReason || 'Review titles before permanent removal', () => deleteSelected(), Boolean(editReason), true); }
     if (focusedText) menuButtons().find(node => node.textContent === focusedText)?.focus();
   }
   // One click: run a Watch Later sync with the saved playlists and report the result in the status toast.
@@ -1153,7 +1167,7 @@
   async function transferDialog(kind, savedQueue = null) {
     const selection = savedQueue ? [...savedQueue.items] : [...selected.values()]; if (!selection.length) return;
     const capturedScope = scope, sourceId = savedQueue ? savedQueue.sourceId : playlistId(), args = !savedQueue && exactSelection() ? selectionArgs() : null;
-    const body = compact(`Save ${selection.length} ${selection.length === 1 ? "video" : "videos"} to…`), token = element('div'); body.append(token);
+    const body = compact(`${kind === 'move' ? 'Move' : 'Save'} ${plural(selection.length, 'video')} to…`), token = element('div'); body.append(token);
     const search = element('input'); search.placeholder = 'Find a playlist'; search.setAttribute('aria-label', 'Find a playlist');
     const choices = element('div', '', 'choices'); choices.append(element('p', 'Loading playlists…')); token.append(search, choices);
     // `target` names the destination: an existing playlist's ID, or the name of a new one.
@@ -1308,7 +1322,7 @@
     }));
   }
 
-  const actions = { stop: stopOperation, close: () => toggle(false), all: () => /** @type {Element} */ (root.querySelector('[data-action=all]')).getAttribute('aria-checked') === 'true' ? deselect() : selectAll(), save: saveDialog, clear: deselect, links: () => copyLinks(), menu: () => showMenu(menu.hidden) };
+  const actions = { stop: stopOperation, close: () => toggle(false), all: () => /** @type {Element} */ (root.querySelector('[data-action=all]')).getAttribute('aria-checked') === 'true' ? deselect() : selectAll(), save: saveDialog, delete: () => deleteSelected(), clear: deselect, links: () => copyLinks(), menu: () => showMenu(menu.hidden) };
   root.addEventListener('click', event => { const action = /** @type {HTMLElement | null | undefined} */ (/** @type {Element} */ (event.target).closest?.('[data-action]'))?.dataset.action; if (action) Promise.resolve().then(actions[action]).catch(report); });
   backdrop.addEventListener('click', event => { if (event.target === backdrop) closeDialog(); });
   document.addEventListener('click', event => { if (!event.composedPath().includes(host)) { showMenu(false); closePanel(); } });
@@ -1370,7 +1384,8 @@
     // Text highlighted on the page is the user's to copy; the browser handles it.
     if (event.key.toLowerCase() === 'c' && !event.shiftKey && String(getSelection() || '').trim()) return;
     const key = event.key.toLowerCase(), handler = key === 'c' && event.shiftKey && selected.size ? () => queueSelection('copy') : key === 'c' && selected.size ? () => copyLinks() : key === 'x' && exactSelection() && snapshot.editable ? cutDialog : key === 'v' && playlistId() ? pasteDialog : key === 'a' ? selectAll : null;
-    if (handler) { event.preventDefault(); Promise.resolve().then(handler).catch(report); }
+    // An open menu would cover the notice that reports what the shortcut did.
+    if (handler) { event.preventDefault(); if (!menu.hidden) { showMenu(false); /** @type {HTMLElement} */ (root.querySelector('[data-action="menu"]')).focus(); } Promise.resolve().then(handler).catch(report); }
   });
   const pageObserver = new MutationObserver(mutations => {
     if (mutations.every(mutation => mutation.target === host || mutation.target === toggleButton || /** @type {Element} */ (mutation.target).closest?.('#yt-multiselect-toggle,#yt-watch-later-controls') || [...mutation.addedNodes, ...mutation.removedNodes].every(node => node.nodeType !== 1 || /** @type {Element} */ (node).classList?.contains('yt-multiselect-checkbox')))) return;
