@@ -19,7 +19,7 @@ Multiselect Tools for Playlists adds checkboxes to the video lists on YouTube so
 - Recover or stop an interrupted batch; completed changes are kept.
 - Sync to Watch Later: use the Sync button beside Multiselect in YouTube’s header. Its adjacent settings button opens an in-page panel to choose playlists from your library or add one by URL. Your choices are saved for the next sync. The toolbar popup also offers Sync now. Sync is manual; the source list can be exported and imported as JSON.
 
-Turn multiselect on with the select button in YouTube's header, or open the toolbar popup (pin it from the puzzle-piece menu) and press Toggle multiselect.
+Turn multiselect on with the select button in YouTube's header, or open the toolbar popup (pin it from the puzzle-piece menu) and press Select videos.
 
 How it works, plainly: the extension uses YouTube's private web endpoints (the same ones youtube.com uses) and your signed-in YouTube session cookie to change playlists on your behalf. These endpoints are undocumented and YouTube can change or block them at any time. Nothing leaves your device except requests to youtube.com, and the video links you choose to add to NotebookLM.
 

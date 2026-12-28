@@ -15,6 +15,19 @@
 html[dark] #yt-multiselect-toggle {
   color:var(--yt-spec-text-primary,#f1f1f1);
 }
+#yt-multiselect-toggle span { display:none; pointer-events:none; }
+/* Where the header has room, the main control says what it does. */
+@media (min-width:1400px) {
+  #yt-multiselect-toggle {
+    flex-basis:auto;
+    width:auto;
+    gap:8px;
+    padding:0 14px 0 10px;
+    border-radius:22px;
+    font:500 14px/20px Roboto,Arial,sans-serif;
+  }
+  #yt-multiselect-toggle span { display:inline; }
+}
 #yt-multiselect-toggle:hover,#yt-multiselect-toggle[aria-pressed=true] {
   background:var(--yt-spec-10-percent-layer,#e5e5e5);
 }
@@ -250,6 +263,24 @@ html[dark] .yt-multiselect-enabled:hover {
 }
 html[dark] .yt-multiselect-row.yt-multiselect-chosen {
   background-color:#3ea6ff24!important;
+}
+/* A tick in the corner marks a selected video. It is drawn only on selected ones and lets
+   every click through, so YouTube's own controls stay clear. */
+.yt-multiselect-row.yt-multiselect-chosen::after {
+  content:"";
+  position:absolute;
+  z-index:2;
+  top:6px;
+  inset-inline-start:6px;
+  width:22px;
+  height:22px;
+  border-radius:50%;
+  background:#065fd4 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23fff'%3E%3Cpath d='m10 17.4-5-5L6.4 11l3.6 3.6L17.6 7 19 8.4l-9 9Z'/%3E%3C/svg%3E") center/18px no-repeat;
+  pointer-events:none;
+}
+html[dark] .yt-multiselect-row.yt-multiselect-chosen::after {
+  background-color:#3ea6ff;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%230f0f0f'%3E%3Cpath d='m10 17.4-5-5L6.4 11l3.6 3.6L17.6 7 19 8.4l-9 9Z'/%3E%3C/svg%3E");
 }
 .yt-multiselect-drop-before {
   box-shadow:inset 0 2px var(--yt-spec-call-to-action,#065fd4)!important;
